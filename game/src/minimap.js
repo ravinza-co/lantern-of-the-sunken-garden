@@ -1,93 +1,151 @@
-// minimap.js — the map that fills as you go. Cells ink themselves in
-// within lantern reach of the keeper; the parchment panel on the right
-// shows hedges, the exit, braziers, the key (once seen), and you.
-// The brief asks for this in screenshots, so it is big and labelled.
+// The parchment map. It starts blank and inks itself in around the
+// keeper as she walks — hedges, braziers, stars and the brass key all
+// appear once seen. The way out is marked from the start: the keeper
+// knows where freedom is, just not the way there.
 
-import { COLS, ROWS, cellAt } from './maze-gen.js';
+import { COLS, ROWS, DIRS, DIR_NAMES, cellAt } from './maze-gen.js';
 
-export function revealAround(garden, cx, cy, radius = 2) {
-  let newly = 0;
-  for (let y = cy - radius; y <= cy + radius; y++) {
-    for (let x = cx - radius; x <= cx + radius; x++) {
-      const cell = cellAt(garden.cells, x, y);
-      if (cell && !cell.seen && Math.abs(x - cx) + Math.abs(y - cy) <= radius + 1) {
-        cell.seen = true;
-        newly++;
+export const REVEAL_RADIUS = 2;
+
+export function revealAround(state) {
+  const { keeper } = state;
+  for (let y = keeper.y - REVEAL_RADIUS; y <= keeper.y + REVEAL_RADIUS; y++) {
+    for (let x = keeper.x - REVEAL_RADIUS; x <= keeper.x + REVEAL_RADIUS; x++) {
+      if (x < 0 || y < 0 || x >= COLS || y >= ROWS) continue;
+      if (Math.abs(x - keeper.x) + Math.abs(y - keeper.y) > REVEAL_RADIUS + 1) continue;
+      state.seen.add(`${x},${y}`);
+    }
+  }
+  return state.seen;
+}
+
+export function mapFraction(state) {
+  return Math.min(1, state.seen.size / (COLS * ROWS));
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+// Draw the parchment panel at (x, y) sized w x h.
+export function inkMapCanvas(ctx, state, x, y, w, h) {
+  const maze = state.maze;
+  // Parchment card.
+  ctx.save();
+  ctx.fillStyle = '#e9d9ae';
+  roundRect(ctx, x, y, w, h, 12);
+  ctx.fill();
+  ctx.strokeStyle = '#8a6d35';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(138, 109, 53, 0.16)';
+  roundRect(ctx, x + 5, y + 5, w - 10, h - 10, 9);
+  ctx.fill();
+
+  // Header: title left, inked percentage right — never overlapping.
+  const pct = Math.round(mapFraction(state) * 100);
+  ctx.fillStyle = '#4a3410';
+  ctx.font = '700 15px Georgia, serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('MAP — fills as you walk', x + 14, y + 20);
+  ctx.textAlign = 'right';
+  ctx.font = '700 16px Georgia, serif';
+  ctx.fillText(`${pct}% inked`, x + w - 14, y + 20);
+
+  // Grid area under the header.
+  const gx = x + 14;
+  const gy = y + 36;
+  const gw = w - 28;
+  const gh = h - 50;
+  const cw = gw / COLS;
+  const ch = gh / ROWS;
+
+  // Seen cells get a wash of ink; unseen stay blank parchment.
+  for (let cy = 0; cy < ROWS; cy++) {
+    for (let cx = 0; cx < COLS; cx++) {
+      if (!state.seen.has(`${cx},${cy}`)) continue;
+      ctx.fillStyle = 'rgba(94, 122, 74, 0.30)';
+      ctx.fillRect(gx + cx * cw, gy + cy * ch, cw, ch);
+    }
+  }
+
+  // Inked hedges for seen cells.
+  ctx.strokeStyle = '#33502a';
+  ctx.lineWidth = 2.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let cy = 0; cy < ROWS; cy++) {
+    for (let cx = 0; cx < COLS; cx++) {
+      if (!state.seen.has(`${cx},${cy}`)) continue;
+      const cell = cellAt(maze, cx, cy);
+      const px = gx + cx * cw;
+      const py = gy + cy * ch;
+      for (const name of DIR_NAMES) {
+        if (!cell.walls[name]) continue;
+        ctx.moveTo(px + (name === 'E' ? cw : 0), py + (name === 'S' ? ch : 0));
+        ctx.lineTo(
+          px + (name === 'W' ? 0 : cw),
+          py + (name === 'N' ? 0 : ch),
+        );
       }
     }
   }
-  return newly;
-}
+  ctx.stroke();
 
-export function mapFraction(garden) {
-  const seen = garden.cells.filter((c) => c.seen).length;
-  return seen / garden.cells.length;
-}
-
-export function inkMapCanvas(ctx, garden, state, panel) {
-  const { x, y, w } = panel;
-  const cell = Math.floor(w / COLS);
-  const mapH = cell * ROWS;
-  // Parchment.
-  const paper = ctx.createLinearGradient(0, y, 0, y + mapH + 44);
-  paper.addColorStop(0, '#f4e3bb');
-  paper.addColorStop(1, '#e3c88f');
-  ctx.fillStyle = paper;
-  ctx.beginPath(); ctx.roundRect(x - 8, y - 34, w + 16, mapH + 52, 12); ctx.fill();
-  ctx.strokeStyle = '#8a6a35'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.roundRect(x - 8, y - 34, w + 16, mapH + 52, 12); ctx.stroke();
-  ctx.fillStyle = '#5a4218';
-  ctx.font = '800 14px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('MAP — fills as you walk', x, y - 12);
-  const frac = mapFraction(garden);
-  ctx.textAlign = 'right';
-  ctx.fillText(`${Math.round(frac * 100)}% inked`, x + w, y - 12);
-  ctx.textAlign = 'left';
-
-  for (const c of garden.cells) {
-    const px = x + c.x * cell;
-    const py = y + c.y * cell;
-    if (!c.seen) {
-      ctx.fillStyle = 'rgba(90,70,40,0.20)';
-      ctx.fillRect(px, py, cell, cell);
-      continue;
-    }
-    ctx.fillStyle = '#b9d6e8'; // flooded path on parchment
-    ctx.fillRect(px, py, cell, cell);
-    ctx.strokeStyle = '#2e6b46';
-    ctx.lineWidth = 3.4;
-    ctx.lineCap = 'round';
-    if (c.walls[0]) { ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + cell, py); ctx.stroke(); }
-    if (c.walls[1]) { ctx.beginPath(); ctx.moveTo(px + cell, py); ctx.lineTo(px + cell, py + cell); ctx.stroke(); }
-    if (c.walls[2]) { ctx.beginPath(); ctx.moveTo(px, py + cell); ctx.lineTo(px + cell, py + cell); ctx.stroke(); }
-    if (c.walls[3]) { ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px, py + cell); ctx.stroke(); }
-  }
-  const dot = (cx, cy, color, r = 4.5) => {
-    ctx.fillStyle = color;
+  const dot = (cell, fill, r) => {
     ctx.beginPath();
-    ctx.arc(x + (cx + 0.5) * cell, y + (cy + 0.5) * cell, r, 0, Math.PI * 2);
+    ctx.arc(gx + (cell.x + 0.5) * cw, gy + (cell.y + 0.5) * ch, r, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
     ctx.fill();
+    ctx.strokeStyle = 'rgba(58, 40, 8, 0.8)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
   };
-  for (const b of garden.braziers) if (cellAt(garden.cells, b.x, b.y).seen) dot(b.x, b.y, '#ff8a3d');
-  for (const g of garden.gems) if (!g.taken && cellAt(garden.cells, g.x, g.y).seen) dot(g.x, g.y, '#12a5c4', 3.6);
-  if (!state.hasKey && cellAt(garden.cells, garden.key.x, garden.key.y).seen) dot(garden.key.x, garden.key.y, '#d99a16', 5);
-  // Exit is always marked — a way out worth finding, glowing on the map.
-  const ex = x + (garden.exit.x + 0.5) * cell;
-  const ey = y + (garden.exit.y + 0.5) * cell;
-  ctx.fillStyle = '#ffb84d';
-  ctx.beginPath(); ctx.arc(ex, ey, 8, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#7a4a12';
-  ctx.font = '800 10px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('EXIT', ex - 15, ey + 17);
-  // Keeper.
-  const kx = x + (state.player.cellX + 0.5) * cell;
-  const ky = y + (state.player.cellY + 0.5) * cell;
-  ctx.fillStyle = '#0f4c5c';
-  ctx.beginPath(); ctx.arc(kx, ky, 6, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = '#fff6d8'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(kx, ky, 6, 0, Math.PI * 2); ctx.stroke();
-  ctx.textAlign = 'left';
-  return mapH;
+  const seenCell = (cell) => state.seen.has(`${cell.x},${cell.y}`);
+
+  for (const b of maze.braziers) if (seenCell(b)) dot(b, '#e8762a', 4);
+  maze.gems.forEach((g, i) => {
+    if (seenCell(g) && !state.gems[i]) dot(g, '#2a9db8', 3.4);
+  });
+  if (!state.hasKey && seenCell(maze.key)) dot(maze.key, '#c99700', 4.4);
+  if (seenCell(maze.gate)) dot(maze.gate, state.gateOpen ? '#4d9b4d' : '#7a4a21', 4);
+
+  // The way out is always marked, seen or not.
+  const ex = gx + (maze.exit.x + 0.5) * cw;
+  const ey = gy + (maze.exit.y + 0.5) * ch;
+  ctx.beginPath();
+  ctx.arc(ex, ey, 6.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffd94d';
+  ctx.fill();
+  ctx.strokeStyle = '#8a5a12';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.fillStyle = '#4a3410';
+  ctx.font = '700 11px Georgia, serif';
+  ctx.textAlign = 'right';
+  // Below-left of the dot, so it never collides with the header row.
+  ctx.fillText('EXIT', ex - 9, ey + 11);
+
+  // Keeper dot with a white ring so she is findable at a glance.
+  const kx = gx + (state.keeper.x + 0.5) * cw;
+  const ky = gy + (state.keeper.y + 0.5) * ch;
+  ctx.beginPath();
+  ctx.arc(kx, ky, 5.6, 0, Math.PI * 2);
+  ctx.fillStyle = '#0e7c86';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  ctx.restore();
 }
+
+// Re-exported for painters that need direction deltas alongside the map.
+export { DIRS };

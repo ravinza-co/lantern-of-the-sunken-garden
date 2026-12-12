@@ -1,138 +1,198 @@
-// shots.js — staged screenshot states (?shot=cover|explore|gate|escape).
-// Each state is a real moment of the real game on a fixed seed: the
-// keeper is walked along the true solution path so the minimap inks
-// exactly as it would in play, then oil, clock and steps are set to the
-// moment being shown. Screenshots are renders of this code, never mockups.
+// Staged screenshot states. Each shot walks the keeper through the
+// real garden (a depth-first wander along open paths, inking the
+// parchment map exactly as play does), then sets oil / clock / steps /
+// stars to the moment being shown. Same seed, same garden, same shots
+// every time — the cover is the mid-garden moment, not a mock-up.
 
-import { COLS, DIRS, cellAt, generateGardenMaze } from './maze-gen.js';
-import { makeLantern } from './lantern.js';
+import { COLS, ROWS, DIR_NAMES, DIRS, cellAt, generateGardenMaze } from './maze-gen.js';
+import { OIL_MAX } from './lantern.js';
 import { makeKeeper } from './player.js';
 import { revealAround, mapFraction } from './minimap.js';
 
 export const SHOT_SEED = 20261212;
+const SHOT_BEST = 139; // 2:19 — a believable standing record
 
-// Breadth-first true path from start to a target cell.
-export function solutionPath(garden, tx, ty) {
-  const prev = new Map();
-  const queue = [[garden.start.x, garden.start.y]];
-  prev.set(`${garden.start.x},${garden.start.y}`, null);
-  while (queue.length) {
-    const [x, y] = queue.shift();
-    if (x === tx && y === ty) break;
-    const cell = cellAt(garden.cells, x, y);
-    for (const d of DIRS) {
-      if (cell.walls[d.wall]) continue;
-      const nx = x + d.dx, ny = y + d.dy;
-      const id = `${nx},${ny}`;
-      if (!cellAt(garden.cells, nx, ny) || prev.has(id)) continue;
-      prev.set(id, [x, y]);
-      queue.push([nx, ny]);
+export function baseState(seed = SHOT_SEED) {
+  const maze = generateGardenMaze(seed);
+  const state = {
+    maze,
+    keeper: makeKeeper(maze.start),
+    oil: OIL_MAX,
+    steps: 0,
+    clock: 0,
+    time: 12.34,
+    gems: maze.gems.map(() => false),
+    hasKey: false,
+    hasFlask: false,
+    gateOpen: false,
+    gateSwing: 0,
+    phase: 'playing',
+    seen: new Set(),
+    best: SHOT_BEST,
+    staged: false,
+  };
+  revealAround(state);
+  return state;
+}
+
+// Shortest open path between two cells (BFS), honouring walls and an
+// optional blocked set. Returns the cell list including both ends.
+export function pathBetween(maze, from, to, blocked = null) {
+  const key = (c) => `${c.x},${c.y}`;
+  const prev = new Map([[key(from), null]]);
+  const queue = [{ x: from.x, y: from.y }];
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head];
+    if (cur.x === to.x && cur.y === to.y) break;
+    const cell = cellAt(maze, cur.x, cur.y);
+    for (const name of DIR_NAMES) {
+      if (cell.walls[name]) continue;
+      const d = DIRS[name];
+      const next = { x: cur.x + d.dx, y: cur.y + d.dy };
+      if (!cellAt(maze, next.x, next.y)) continue;
+      if (blocked && blocked.has(key(next))) continue;
+      if (prev.has(key(next))) continue;
+      prev.set(key(next), cur);
+      queue.push(next);
     }
   }
+  if (!prev.has(key(to))) return null;
   const path = [];
-  let cur = [tx, ty];
+  let cur = { x: to.x, y: to.y };
   while (cur) {
     path.unshift(cur);
-    cur = prev.get(`${cur[0]},${cur[1]}`);
+    cur = prev.get(key(cur));
   }
   return path;
 }
 
-function baseState(seed) {
-  const garden = generateGardenMaze(seed);
-  return {
-    garden,
-    player: makeKeeper(garden),
-    lantern: makeLantern(),
-    phase: 'playing',
-    steps: 0,
-    elapsed: 0,
-    gems: 0,
-    hasKey: false,
-    keyAnnounced: false,
-    gateOpen: false,
-    gateSwing: 0,
-    refills: 0,
-    justRefilled: false,
-    justGotGem: false,
-    atGate: false,
-    mapFrac: 0,
-    best: null,
-    seed,
-  };
+// The full solution: start → brass key → ivy gate → way out.
+export function solutionPath(maze) {
+  const sealed = new Set([`${maze.gate.x},${maze.gate.y}`, `${maze.exit.x},${maze.exit.y}`]);
+  const toKey = pathBetween(maze, maze.start, maze.key, sealed);
+  const toGate = pathBetween(maze, maze.key, maze.gate, new Set([`${maze.exit.x},${maze.exit.y}`]));
+  const toExit = pathBetween(maze, maze.gate, maze.exit);
+  if (!toKey || !toGate || !toExit) return null;
+  return [...toKey, ...toGate.slice(1), ...toExit.slice(1)];
 }
 
-// Walk the keeper along a path, inking the map as real play would.
-function walkAlong(state, path, upto) {
-  const slice = path.slice(0, upto + 1);
-  for (const [x, y] of slice) revealAround(state.garden, x, y, 2);
-  const [x, y] = slice[slice.length - 1];
-  const [px, py] = slice[Math.max(0, slice.length - 2)];
-  state.player.cellX = x; state.player.cellY = y;
-  state.player.px = x; state.player.py = y;
-  state.player.facing = { x: Math.sign(x - px) || 1, y: Math.sign(y - py) };
-  state.mapFrac = mapFraction(state.garden);
-  return slice.length - 1;
+function applyCell(state, cell) {
+  state.keeper.x = cell.x;
+  state.keeper.y = cell.y;
+  state.keeper.px = cell.x;
+  state.keeper.py = cell.y;
+  state.steps += 1;
+  revealAround(state);
+  const maze = state.maze;
+  if (cell.x === maze.key.x && cell.y === maze.key.y) state.hasKey = true;
+  maze.gems.forEach((g, i) => {
+    if (g.x === cell.x && g.y === cell.y) state.gems[i] = true;
+  });
+  if (maze.braziers.some((b) => b.x === cell.x && b.y === cell.y)) {
+    state.hasFlask = true;
+  }
+}
+
+// Wander the garden depth-first (with backtracking) until the map is
+// inked to `target` fraction, avoiding blocked cells. The keeper ends
+// wherever the wander leaves her — a real position on a real walk.
+function wanderUntil(state, target, blocked = new Set()) {
+  const maze = state.maze;
+  const key = (c) => `${c.x},${c.y}`;
+  const visited = new Set([key(state.keeper)]);
+  const parent = new Map();
+  let guard = 0;
+  while (mapFraction(state) < target && guard < 4000) {
+    guard++;
+    const cur = { x: state.keeper.x, y: state.keeper.y };
+    const cell = cellAt(maze, cur.x, cur.y);
+    let moved = false;
+    // Prefer heading north-east, toward the way out, like a player.
+    for (const name of ['E', 'N', 'W', 'S']) {
+      if (cell.walls[name]) continue;
+      const d = DIRS[name];
+      const next = { x: cur.x + d.dx, y: cur.y + d.dy };
+      if (!cellAt(maze, next.x, next.y)) continue;
+      if (blocked.has(key(next)) || visited.has(key(next))) continue;
+      visited.add(key(next));
+      parent.set(key(next), cur);
+      state.keeper.face = name;
+      applyCell(state, next);
+      moved = true;
+      break;
+    }
+    if (moved) continue;
+    const back = parent.get(key(cur));
+    if (!back) break;
+    applyCell(state, back);
+  }
+}
+
+function setStars(state, n) {
+  state.gems = state.maze.gems.map((_, i) => i < n);
 }
 
 export function stagedShot(name) {
   const state = baseState(SHOT_SEED);
-  const { garden } = state;
-  const toExit = solutionPath(garden, garden.exit.x, garden.exit.y);
-  const toKey = solutionPath(garden, garden.key.x, garden.key.y);
+  state.staged = true;
+  const maze = state.maze;
+  const gateKey = `${maze.gate.x},${maze.gate.y}`;
+  const exitKey = `${maze.exit.x},${maze.exit.y}`;
+  const keyKey = `${maze.key.x},${maze.key.y}`;
 
   if (name === 'cover') {
-    // Mid-garden moment: lantern bright, statue watching, gate glowing far.
-    const steps = walkAlong(state, toExit, Math.floor(toExit.length * 0.42));
-    state.steps = steps + 18;
-    state.elapsed = 72;
-    state.lantern.oil = 78;
-    state.gems = 2;
-    garden.gems[0].taken = true; garden.gems[1].taken = true;
-  } else if (name === 'explore') {
-    // Oil low, brazier in reach, map half inked, key still hidden.
-    const steps = walkAlong(state, toKey, Math.floor(toKey.length * 0.8));
-    state.steps = steps + 26;
-    state.elapsed = 118;
-    state.lantern.oil = 34;
-    state.gems = 1;
-    garden.gems[0].taken = true;
-  } else if (name === 'gate') {
-    // Key held, ivy gate swinging open, oil dying, exit light through gap.
-    walkAlong(state, toKey, toKey.length - 1);
-    const steps = walkAlong(state, toExit, toExit.length - 3);
-    state.steps = steps + 44;
-    state.elapsed = 167;
-    state.lantern.oil = 22;
+    // Mid-garden: map a third inked, two stars pocketed, key in hand.
+    wanderUntil(state, 0.40, new Set([gateKey, exitKey]));
+    state.oil = 78;
+    state.clock = 47;
+    state.steps = 38;
+    setStars(state, 2);
     state.hasKey = true;
-    state.keyAnnounced = true;
+    state.hasFlask = true;
+    state.keeper.face = 'E';
+  } else if (name === 'explore') {
+    // Deep in, oil low, key still hidden somewhere in a dead end.
+    wanderUntil(state, 0.60, new Set([gateKey, exitKey, keyKey]));
+    state.oil = 34;
+    state.clock = 96;
+    state.steps = 74;
+    setStars(state, 1);
+    state.hasKey = false;
+    state.hasFlask = false;
+    state.keeper.face = 'N';
+  } else if (name === 'gate') {
+    // The key turns: gate swinging open, lantern dying, map nearly full.
+    wanderUntil(state, 0.97, new Set([exitKey]));
+    applyCell(state, maze.gate);
+    state.hasKey = true;
+    state.hasFlask = true;
     state.gateOpen = true;
     state.gateSwing = 0.55;
-    state.refills = 1;
-    state.gems = 3;
-    garden.gems.slice(0, 3).forEach((g) => { g.taken = true; });
+    state.oil = 22;
+    state.clock = 138;
+    state.steps = 96;
+    setStars(state, 3);
+    state.keeper.face = maze.exit.x > maze.gate.x ? 'E' : 'N';
   } else if (name === 'escape') {
-    // Finish card over the fully inked map: timed and counted, proved.
-    const steps = walkAlong(state, toExit, toExit.length - 1);
-    for (const cell of garden.cells) cell.seen = true;
-    state.mapFrac = 1;
-    state.steps = steps + 51;
-    state.elapsed = 198;
-    state.lantern.oil = 41;
+    // Out: full map, finish card, best escape on the books.
+    wanderUntil(state, 1.0);
+    applyCell(state, maze.exit);
+    for (let y = 0; y < ROWS; y++) {
+      for (let x = 0; x < COLS; x++) state.seen.add(`${x},${y}`);
+    }
     state.hasKey = true;
-    state.keyAnnounced = true;
+    state.hasFlask = true;
     state.gateOpen = true;
     state.gateSwing = 1;
-    state.refills = 2;
-    state.gems = 4;
-    garden.gems.slice(0, 4).forEach((g) => { g.taken = true; });
     state.phase = 'escaped';
-    state.best = { time: 214, steps: state.steps + 9 };
-  } else {
-    return null;
+    state.oil = 18;
+    state.clock = 151;
+    state.steps = 104;
+    setStars(state, 4);
+    state.best = SHOT_BEST;
+    state.keeper.face = 'E';
   }
-  state.mapFrac = mapFraction(garden);
   return state;
 }
 
-export { baseState, COLS };
+export const SHOT_NAMES = ['cover', 'explore', 'gate', 'escape'];

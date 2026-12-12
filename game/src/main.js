@@ -1,186 +1,186 @@
-// main.js — Lantern of the Sunken Garden.
-// A dusk hedge-maze escape: you are the keeper, carrying a dying lantern
-// through a flooded topiary garden. Find the brass key, open the ivy
-// gate, and reach the glowing way out before the oil runs out. Your map
-// inks itself in as you walk; every run is timed and step-counted.
-// Braziers refill the oil. Drowned stars reward detours. The gardener
-// statue remembers you.
+// Lantern of the Sunken Garden — composition and loop.
 //
-// Play: arrow keys / WASD, or click a neighbouring path. R = new garden.
+// You are the keeper, carrying a dying lantern through a flooded
+// topiary garden at dusk. Find the brass key in a far dead end, open
+// the ivy gate, and reach the glowing way out before the oil runs
+// out. Braziers refill the lantern, drowned stars reward detours,
+// the gardener statue comments on your run, and your parchment map
+// inks itself in as you walk. Every run is timed and step-counted.
 
 import { generateGardenMaze } from './maze-gen.js';
 import { burnOil } from './lantern.js';
 import { makeKeeper, moveKeeper, glideKeeper } from './player.js';
-import { revealAround, mapFraction, inkMapCanvas } from './minimap.js';
+import { revealAround, inkMapCanvas } from './minimap.js';
 import {
-  VIEW, cellCenter, paintDuskSky, paintFloodedPaths, paintHedges,
-  paintExitGate, paintIvyGate, paintBraziers, paintKeyAndGems,
-  paintStatue, paintKeeper, paintDarkness, paintHotspotLabels,
+  VIEW, paintDuskSky, paintFloodedPaths, paintHedges, paintExitGate,
+  paintIvyGate, paintBraziers, paintKeyAndGems, paintStatue,
+  paintKeeper, paintDarkness, paintHotspotLabels,
 } from './garden-paint.js';
 import {
-  drawTitleBanner, drawDialogueLine, drawObjectiveChecklist,
-  drawOilGauge, drawRunClock, drawInventoryStrip, drawControlsHint,
+  PANEL_X, PANEL_W, drawTitleBanner, drawDialogueLine,
+  drawObjectiveChecklist, drawBottomStrip, drawControlsHint,
   drawFinishCard,
 } from './hud.js';
-import { statueLine } from './dialogue.js';
-import { stagedShot, baseState } from './shots.js';
 import { playEvent, startAmbient } from './sound.js';
+import { stagedShot, SHOT_NAMES } from './shots.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-const W = canvas.width;
-const H = canvas.height;
-const againBtn = document.getElementById('again');
+const againButton = document.getElementById('again');
 
-const params = new URLSearchParams(location.search);
-const shotName = params.get('shot');
-
+const BEST_KEY = 'lantern-of-the-sunken-garden-best';
 function loadBest() {
   try {
-    const raw = localStorage.getItem('sunken-garden-best');
-    return raw ? JSON.parse(raw) : null;
-  } catch { return null; }
+    const raw = window.localStorage.getItem(BEST_KEY);
+    const value = raw == null ? NaN : Number(raw);
+    return Number.isFinite(value) && value > 0 ? value : null;
+  } catch {
+    return null;
+  }
 }
-function saveBest(best) {
-  try { localStorage.setItem('sunken-garden-best', JSON.stringify(best)); } catch { /* offline file play */ }
+function saveBest(seconds) {
+  try {
+    window.localStorage.setItem(BEST_KEY, String(Math.floor(seconds)));
+  } catch {
+    // Private mode etc. — the record simply does not persist.
+  }
 }
 
-function newRun(seed) {
-  const state = baseState(seed);
-  state.best = loadBest();
-  revealAround(state.garden, state.player.cellX, state.player.cellY, 2);
-  state.mapFrac = mapFraction(state.garden);
+// One garden per day for real play; staged shots use their fixed seed.
+const dailySeed = Math.floor(Date.now() / 86400000);
+const params = new URLSearchParams(window.location.search);
+const shotName = params.get('shot');
+
+function freshRun(seed) {
+  const maze = generateGardenMaze(seed);
+  const state = {
+    maze,
+    keeper: makeKeeper(maze.start),
+    oil: 100,
+    steps: 0,
+    clock: 0,
+    time: 0,
+    gems: maze.gems.map(() => false),
+    hasKey: false,
+    hasFlask: false,
+    gateOpen: false,
+    gateSwing: 0,
+    phase: 'playing',
+    seen: new Set(),
+    best: loadBest(),
+    staged: false,
+  };
+  revealAround(state);
   return state;
 }
 
-let state = shotName ? stagedShot(shotName) : newRun((Math.random() * 1e9) | 0);
-if (!state) state = newRun(20261212);
-const staged = Boolean(shotName);
+let state = SHOT_NAMES.includes(shotName) ? stagedShot(shotName) : freshRun(dailySeed);
 
-function handleEvent(event) {
-  if (!event) return;
-  playEvent(event === 'step' ? 'step' : event);
-  if (event === 'refill') state.refills++;
-  if (event === 'key') state.keyAnnounced = false;
+function syncButton() {
+  againButton.style.display = state.phase === 'playing' ? 'none' : 'block';
+}
+syncButton();
+
+function restart() {
+  if (state.staged) return;
+  state = freshRun(dailySeed);
+  syncButton();
+}
+againButton.addEventListener('click', () => {
+  startAmbient();
+  restart();
+});
+
+function attemptMove(dirName) {
+  if (state.staged || state.phase !== 'playing') return;
+  startAmbient();
+  const event = moveKeeper(state, dirName);
+  playEvent(event);
   if (event === 'escaped') {
-    if (!state.best || state.elapsed < state.best.time) {
-      state.best = { time: Math.round(state.elapsed), steps: state.steps };
-      saveBest(state.best);
+    if (state.best == null || state.clock < state.best) {
+      state.best = Math.floor(state.clock);
+      saveBest(state.clock);
     }
   }
-  if (state.phase !== 'playing') againBtn.style.display = 'block';
+  syncButton();
 }
 
 const KEY_DIRS = {
-  ArrowUp: 0, KeyW: 0,
-  ArrowRight: 1, KeyD: 1,
-  ArrowDown: 2, KeyS: 2,
-  ArrowLeft: 3, KeyA: 3,
+  ArrowUp: 'N', KeyW: 'N',
+  ArrowRight: 'E', KeyD: 'E',
+  ArrowDown: 'S', KeyS: 'S',
+  ArrowLeft: 'W', KeyA: 'W',
 };
-let heldDir = null;
-
-window.addEventListener('keydown', (e) => {
-  startAmbient();
-  if (e.code === 'KeyR') { restart(); return; }
-  const dir = KEY_DIRS[e.code];
-  if (dir === undefined) return;
-  e.preventDefault();
-  heldDir = dir;
-  handleEvent(moveKeeper(state, dir));
-});
-window.addEventListener('keyup', (e) => {
-  if (KEY_DIRS[e.code] === heldDir) heldDir = null;
+window.addEventListener('keydown', (ev) => {
+  if (ev.code === 'KeyR') {
+    startAmbient();
+    restart();
+    return;
+  }
+  const dir = KEY_DIRS[ev.code];
+  if (dir) {
+    ev.preventDefault();
+    attemptMove(dir);
+  }
 });
 
-// Mouse: click a neighbouring cell to walk there (keyboard and mouse play).
-canvas.addEventListener('click', (e) => {
-  startAmbient();
+canvas.addEventListener('click', (ev) => {
   const rect = canvas.getBoundingClientRect();
-  const mx = ((e.clientX - rect.left) / rect.width) * W;
-  const my = ((e.clientY - rect.top) / rect.height) * H;
-  const cx = Math.floor((mx - VIEW.x) / VIEW.cellW);
-  const cy = Math.floor((my - VIEW.y) / VIEW.cellH);
-  const dx = cx - state.player.cellX;
-  const dy = cy - state.player.cellY;
+  const px = ((ev.clientX - rect.left) / rect.width) * VIEW.width;
+  const py = ((ev.clientY - rect.top) / rect.height) * VIEW.height;
+  const cx = Math.floor((px - VIEW.mazeX) / VIEW.cellW);
+  const cy = Math.floor((py - VIEW.mazeY) / VIEW.cellH);
+  const dx = cx - state.keeper.x;
+  const dy = cy - state.keeper.y;
   if (Math.abs(dx) + Math.abs(dy) !== 1) return;
-  const dir = dx === 1 ? 1 : dx === -1 ? 3 : dy === 1 ? 2 : 0;
-  handleEvent(moveKeeper(state, dir));
+  attemptMove(dx === 1 ? 'E' : dx === -1 ? 'W' : dy === 1 ? 'S' : 'N');
 });
 
-function restart() {
-  state = newRun((Math.random() * 1e9) | 0);
-  againBtn.style.display = 'none';
-}
-againBtn.addEventListener('click', restart);
-
-function render(timeMs) {
-  const { garden, player } = state;
-  paintDuskSky(ctx, W, H);
-  paintFloodedPaths(ctx, garden, timeMs);
-  paintBraziers(ctx, garden, timeMs);
-  paintKeyAndGems(ctx, garden, state, timeMs);
-  paintStatue(ctx, garden);
-  paintHedges(ctx, garden);
-  paintExitGate(ctx, garden, timeMs, state.gateOpen);
-  paintIvyGate(ctx, garden, state.gateOpen, state.gateSwing);
-  paintHotspotLabels(ctx, garden, state);
-
-  const keeperPx = VIEW.x + (player.px + 0.5) * VIEW.cellW;
-  const keeperPy = VIEW.y + (player.py + 0.5) * VIEW.cellH;
-  paintKeeper(ctx, keeperPx, keeperPy, player.facing, state.lantern, timeMs, player.walking);
-  paintDarkness(ctx, W, H, keeperPx, keeperPy, state.lantern, garden, timeMs,
-    state.phase === 'dark' ? 0.78 : 0.5);
-
-  // Right panel: the map that fills, then the escape checklist.
-  const mapH = inkMapCanvas(ctx, garden, state, { x: 952, y: 118, w: 288 });
-  drawObjectiveChecklist(ctx, state, 952, 118 + mapH + 34);
-
+function render() {
+  const t = state.time;
+  paintDuskSky(ctx, t);
+  paintFloodedPaths(ctx, state, t);
+  paintBraziers(ctx, state, t);
+  paintKeyAndGems(ctx, state, t);
+  paintStatue(ctx, state, t);
+  paintHedges(ctx, state);
+  paintExitGate(ctx, state, t);
+  paintIvyGate(ctx, state);
+  paintHotspotLabels(ctx, state);
+  paintKeeper(ctx, state, t);
+  paintDarkness(ctx, state, t);
+  inkMapCanvas(ctx, state, PANEL_X, 88, PANEL_W, 232);
+  drawObjectiveChecklist(ctx, state);
   drawTitleBanner(ctx, state);
-  const line = statueLine({
-    ...state,
-    oil: state.lantern.oil,
-    atGate: Math.abs(player.cellX - garden.gate.x) + Math.abs(player.cellY - garden.gate.y) <= 1,
-  });
-  drawDialogueLine(ctx, line);
-
-  // Bottom HUD strip: oil gauge, clock/steps/stars, inventory, controls.
-  ctx.fillStyle = 'rgba(10,14,36,0.55)';
-  ctx.beginPath(); ctx.roundRect(28, 620, 1224, 88, 14); ctx.fill();
-  drawOilGauge(ctx, state.lantern, 48, 656, 300);
-  drawRunClock(ctx, state, 372, 634);
-  drawInventoryStrip(ctx, state, 1036, 640);
-  drawControlsHint(ctx, 48, 700);
-
-  if (state.phase !== 'playing') drawFinishCard(ctx, state, W, H);
+  drawDialogueLine(ctx, state);
+  drawControlsHint(ctx);
+  drawBottomStrip(ctx, state);
+  drawFinishCard(ctx, state);
 }
 
 let last = performance.now();
 function frame(now) {
-  const dt = Math.min(100, now - last);
+  const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  if (!staged) {
+  if (!state.staged) {
+    state.time += dt;
     if (state.phase === 'playing') {
-      state.elapsed += dt / 1000;
-      burnOil(state.lantern, 0, dt / 1000);
-      if (state.lantern.oil <= 0) {
+      state.clock += dt;
+      burnOil(state, dt, false);
+      if (state.oil <= 0) {
         state.phase = 'dark';
-        handleEvent('dark');
-      }
-      if (heldDir !== null && !state.player.walking) {
-        handleEvent(moveKeeper(state, heldDir));
+        playEvent('dark');
+        syncButton();
       }
     }
-    glideKeeper(state, dt);
-    if (state.gateOpen && state.gateSwing < 1) {
-      state.gateSwing = Math.min(1, state.gateSwing + dt / 700);
+    // The ivy gate swings once the key has turned.
+    const swingTarget = state.gateOpen ? 1 : 0;
+    if (state.gateSwing < swingTarget) {
+      state.gateSwing = Math.min(swingTarget, state.gateSwing + dt * 1.5);
     }
-    state.mapFrac = mapFraction(state.garden);
-    // One-shot dialogue flags fade after a beat.
-    if (state.justRefilled || state.justGotGem) {
-      setTimeout(() => { state.justRefilled = false; state.justGotGem = false; }, 2600);
-    }
+    glideKeeper(state.keeper, dt);
   }
-  render(now);
+  render();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

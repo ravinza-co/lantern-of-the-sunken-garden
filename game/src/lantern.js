@@ -1,38 +1,42 @@
-// lantern.js — the one mechanic the whole run hangs on: oil.
-// The lantern burns down as you walk and as time passes. A lit brazier
-// refills it. When the oil is gone the garden goes dark and the run ends.
-// The light radius shrinks with the oil, so danger is visible before it
-// is fatal — the gauge and the glow always tell the same story.
+// The keeper's lantern: the run's clock made visible.
+//
+// Oil burns a little with every step and a little with every second,
+// so dawdling and backtracking both cost light. Braziers refill it.
+// The light radius shrinks as the oil falls and starts to gutter when
+// the lantern is dying — the maze stays readable, but the dark closes in.
 
 export const OIL_MAX = 100;
-export const OIL_PER_STEP = 0.55;   // walking is the main cost
-export const OIL_PER_SECOND = 0.35; // standing still still burns
+export const OIL_PER_STEP = 0.55;
+export const OIL_PER_SECOND = 0.32;
 
-export function makeLantern() {
-  return { oil: OIL_MAX, flicker: 0 };
+export function burnOil(state, dtSeconds, stepped) {
+  let burn = OIL_PER_SECOND * Math.max(0, dtSeconds);
+  if (stepped) burn += OIL_PER_STEP;
+  state.oil = Math.max(0, Math.min(OIL_MAX, state.oil - burn));
+  return state.oil;
 }
 
-export function burnOil(lantern, steps, seconds) {
-  lantern.oil = Math.max(0, lantern.oil - steps * OIL_PER_STEP - seconds * OIL_PER_SECOND);
-  return lantern.oil;
+export function refillAtBrazier(state) {
+  state.oil = OIL_MAX;
+  state.hasFlask = true;
+  return state.oil;
 }
 
-export function refillAtBrazier(lantern) {
-  const before = lantern.oil;
-  lantern.oil = OIL_MAX;
-  return lantern.oil - before;
+// Light radius in pixels for the darkness overlay. Full oil throws a
+// wide warm circle; a dying lantern gutters around the keeper.
+export function lanternRadius(oil, timeSeconds = 0) {
+  const frac = Math.max(0, Math.min(1, oil / OIL_MAX));
+  let radius = 120 + 230 * frac;
+  if (oil <= 25 && oil > 0) {
+    const gutter = Math.sin(timeSeconds * 11) * 0.5 + Math.sin(timeSeconds * 23 + 1.7) * 0.5;
+    radius += gutter * 14 * (1 - frac * 4 > 0 ? 1 - frac * 4 : 0.15);
+  }
+  return radius;
 }
 
-// Light radius in pixels: generous at full oil, a tight halo when dying.
-export function lanternRadius(lantern, timeMs) {
-  const frac = lantern.oil / OIL_MAX;
-  const flicker = Math.sin(timeMs / 90) * 4 + Math.sin(timeMs / 37) * 2;
-  return 90 + frac * 260 + (frac < 0.25 ? flicker : flicker * 0.3);
-}
-
-export function oilState(lantern) {
-  if (lantern.oil <= 0) return 'out';
-  if (lantern.oil < 25) return 'dying';
-  if (lantern.oil < 55) return 'low';
+export function oilState(oil) {
+  if (oil <= 0) return 'dark';
+  if (oil <= 25) return 'dying';
+  if (oil <= 55) return 'low';
   return 'bright';
 }

@@ -1,110 +1,114 @@
-// player.js — the keeper's movement and hands: step between cells
-// (smoothly, with a walking bob), pick up the brass key and drowned-star
-// gems, unlock the ivy gate, and step out through the way out.
-// Every step is counted; the run clock and step count are the score.
+// The keeper: movement, pickups, the ivy gate, and the smooth glide
+// between cells. moveKeeper returns an event string the caller turns
+// into sound and feedback:
+//   step | bump | key | gem | refill | gate-locked | gate-open |
+//   escaped | dark
 
 import { DIRS, cellAt } from './maze-gen.js';
 import { burnOil, refillAtBrazier } from './lantern.js';
 import { revealAround } from './minimap.js';
 
-export function makeKeeper(garden) {
+export function makeKeeper(start) {
   return {
-    cellX: garden.start.x,
-    cellY: garden.start.y,
-    px: garden.start.x, // smooth position in cell units
-    py: garden.start.y,
-    facing: { x: 1, y: 0 },
-    walking: false,
+    x: start.x,
+    y: start.y,
+    px: start.x, // glide position, in cell units
+    py: start.y,
+    face: 'N',
+    moving: false,
   };
 }
 
-// Try to step one cell. Returns an event string for sound/dialogue:
-// 'step' | 'bump' | 'key' | 'gem' | 'refill' | 'gate-locked' |
-// 'gate-open' | 'escaped' | 'dark' | null (already moving / run over).
-export function moveKeeper(state, dirIndex) {
-  if (state.phase !== 'playing' || state.player.walking) return null;
-  const { garden, player } = state;
-  const d = DIRS[dirIndex];
-  player.facing = { x: d.dx, y: d.dy };
-  const here = cellAt(garden.cells, player.cellX, player.cellY);
-  if (here.walls[d.wall]) return 'bump';
-  const nx = player.cellX + d.dx;
-  const ny = player.cellY + d.dy;
-
-  // The ivy gate cell bars the way out until the brass key turns.
-  if (nx === garden.gate.x && ny === garden.gate.y && !state.gateOpen) {
-    if (!state.hasKey) return 'gate-locked';
-    state.gateOpen = true;
-    state.gateSwing = 0;
-    stepInto(state, nx, ny);
-    return 'gate-open';
-  }
-  stepInto(state, nx, ny);
-  if (nx === garden.exit.x && ny === garden.exit.y) {
-    state.phase = 'escaped';
-    return 'escaped';
-  }
-  if (!state.hasKey && nx === garden.key.x && ny === garden.key.y) {
-    state.hasKey = true;
-    return 'key';
-  }
-  const gem = garden.gems.find((g) => !g.taken && g.x === nx && g.y === ny);
-  if (gem) {
-    collectGem(state, gem);
-    return 'gem';
-  }
-  const brazier = garden.braziers.find((b) => b.x === nx && b.y === ny);
-  if (brazier && state.lantern.oil < 92) {
-    unlockRefill(state);
-    return 'refill';
-  }
-  if (state.lantern.oil <= 0) {
-    state.phase = 'dark';
-    return 'dark';
-  }
-  return 'step';
-}
-
-function stepInto(state, nx, ny) {
-  state.player.cellX = nx;
-  state.player.cellY = ny;
-  state.player.walking = true;
-  state.steps++;
-  burnOil(state.lantern, 1, 0);
-  revealAround(state.garden, nx, ny, 2);
-}
-
-export function collectGem(state, gem) {
-  gem.taken = true;
-  state.gems++;
-  state.justGotGem = true;
-  return state.gems;
+export function collectGem(state, index) {
+  if (state.gems[index]) return false;
+  state.gems[index] = true;
+  return true;
 }
 
 export function unlockIvyGate(state) {
   if (!state.hasKey || state.gateOpen) return false;
   state.gateOpen = true;
-  state.gateSwing = 0;
   return true;
 }
 
-export function unlockRefill(state) {
-  const gained = refillAtBrazier(state.lantern);
-  state.justRefilled = true;
-  return gained;
+function sameCell(a, b) {
+  return a.x === b.x && a.y === b.y;
 }
 
-// Smooth-glide the keeper toward her cell; returns true while moving.
-export function glideKeeper(state, dtMs) {
-  const p = state.player;
-  const speed = dtMs / 150; // one cell per 150ms
-  const dx = p.cellX - p.px;
-  const dy = p.cellY - p.py;
+export function moveKeeper(state, dirName) {
+  const keeper = state.keeper;
+  if (state.phase !== 'playing') return 'bump';
+  keeper.face = dirName;
+  const here = cellAt(state.maze, keeper.x, keeper.y);
+  if (!here || here.walls[dirName]) return 'bump';
+  const d = DIRS[dirName];
+  const target = { x: keeper.x + d.dx, y: keeper.y + d.dy };
+  if (!cellAt(state.maze, target.x, target.y)) return 'bump';
+
+  // The ivy gate bars its cell until the brass key turns.
+  if (sameCell(target, state.maze.gate) && !state.gateOpen) {
+    if (!state.hasKey) return 'gate-locked';
+    unlockIvyGate(state);
+    stepOnto(state, target);
+    return finishStep(state, 'gate-open');
+  }
+
+  stepOnto(state, target);
+
+  if (sameCell(target, state.maze.exit)) {
+    state.phase = 'escaped';
+    return 'escaped';
+  }
+  if (!state.hasKey && sameCell(target, state.maze.key)) {
+    state.hasKey = true;
+    return finishStep(state, 'key');
+  }
+  const gemIndex = state.maze.gems.findIndex((g) => sameCell(g, target));
+  if (gemIndex >= 0 && collectGem(state, gemIndex)) {
+    return finishStep(state, 'gem');
+  }
+  if (state.maze.braziers.some((b) => sameCell(b, target))) {
+    refillAtBrazier(state);
+    return finishStep(state, 'refill');
+  }
+  return finishStep(state, 'step');
+}
+
+function stepOnto(state, target) {
+  state.keeper.x = target.x;
+  state.keeper.y = target.y;
+  state.keeper.moving = true;
+  state.steps += 1;
+  revealAround(state);
+}
+
+// Burn the step's oil after the move; escaping on the last drop of
+// oil still counts as escaping.
+function finishStep(state, event) {
+  burnOil(state, 0, true);
+  if (state.oil <= 0 && state.phase === 'playing') {
+    state.phase = 'dark';
+    return 'dark';
+  }
+  return event;
+}
+
+// Ease the glide position toward the keeper's cell. Returns true when
+// she has arrived (tests and the render loop both use this).
+export function glideKeeper(keeper, dtSeconds) {
+  const speed = 6.5; // cells per second
+  const dx = keeper.x - keeper.px;
+  const dy = keeper.y - keeper.py;
   const dist = Math.hypot(dx, dy);
-  if (dist < 0.001) { p.px = p.cellX; p.py = p.cellY; p.walking = false; return false; }
-  const move = Math.min(dist, speed);
-  p.px += (dx / dist) * move;
-  p.py += (dy / dist) * move;
-  p.walking = dist > move;
-  return true;
+  if (dist < 0.001) {
+    keeper.px = keeper.x;
+    keeper.py = keeper.y;
+    keeper.moving = false;
+    return true;
+  }
+  const travel = Math.min(dist, speed * Math.max(0, dtSeconds));
+  keeper.px += (dx / dist) * travel;
+  keeper.py += (dy / dist) * travel;
+  keeper.moving = travel < dist;
+  return !keeper.moving;
 }

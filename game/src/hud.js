@@ -1,214 +1,377 @@
-// hud.js — the run, counted: lantern oil gauge, run clock, step counter,
-// gem count, and an inventory strip with two objects (brass key, oil
-// flask). Plus the title banner, objective checklist, dialogue line and
-// the finish card — everything the judge needs to read the game at a
-// glance, in every screenshot.
+// HUD: title banner, objective checklist, the statue's dialogue card,
+// oil gauge, run clock / steps / stars pills, the two-slot inventory
+// strip, controls hint, and the finish card. Every run is timed and
+// counted, and the HUD says so in every screenshot.
 
-import { oilState } from './lantern.js';
+import { OIL_MAX, oilState } from './lantern.js';
+import { mapFraction } from './minimap.js';
+import { statueLine } from './dialogue.js';
+import { drawBrassKey } from './garden-paint.js';
+
+export const PANEL_X = 936;
+export const PANEL_W = 308;
+export const STRIP_Y = 628;
+export const STRIP_H = 80;
 
 export function formatClock(seconds) {
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  const s = Math.max(0, Math.floor(seconds));
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  return `${m}:${String(rest).padStart(2, '0')}`;
 }
 
-function pill(ctx, x, y, w, h, fill) {
-  ctx.fillStyle = fill;
-  ctx.beginPath(); ctx.roundRect(x, y, w, h, h / 2); ctx.fill();
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function panel(ctx, x, y, w, h) {
+  ctx.fillStyle = 'rgba(13, 16, 42, 0.88)';
+  roundRect(ctx, x, y, w, h, 12);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 217, 138, 0.55)';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
 }
 
 export function drawTitleBanner(ctx, state) {
+  panel(ctx, 26, 10, 900, 68);
+  ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
-  ctx.fillStyle = 'rgba(10,14,36,0.55)';
-  ctx.beginPath(); ctx.roundRect(28, 14, 700, 58, 14); ctx.fill();
-  ctx.fillStyle = '#ffe9b0';
-  ctx.font = '800 30px Georgia, serif';
-  ctx.fillText('🏮 Lantern of the Sunken Garden', 48, 44);
-  ctx.fillStyle = '#cfd8ff';
-  ctx.font = '600 16px system-ui, sans-serif';
-  ctx.fillText('Find the brass key, open the ivy gate, reach the glowing way out — before the lantern dies.', 48, 66);
-}
-
-export function drawDialogueLine(ctx, line) {
-  ctx.fillStyle = 'rgba(10,14,36,0.62)';
-  ctx.beginPath(); ctx.roundRect(28, 572, 700, 40, 12); ctx.fill();
   ctx.fillStyle = '#ffd98a';
-  ctx.font = '700 15px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('🗿 Gardener statue:', 44, 597);
-  ctx.fillStyle = '#f4f0e0';
-  ctx.font = 'italic 600 16px Georgia, serif';
-  ctx.fillText(`“${line}”`, 196, 597);
-}
-
-// Objective checklist in the right panel: the systems, named and ticked.
-export function drawObjectiveChecklist(ctx, state, x, y) {
-  const items = [
-    { label: 'Find the brass key', done: state.hasKey },
-    { label: 'Open the ivy gate', done: state.gateOpen },
-    { label: 'Reach the glowing way out', done: state.phase === 'escaped' },
-    { label: `Gather drowned stars (${state.gems}/5)`, done: state.gems >= 5 },
-    { label: 'Refill oil at braziers 🔥', done: state.refills > 0 },
-  ];
-  ctx.fillStyle = 'rgba(10,14,36,0.55)';
-  ctx.beginPath(); ctx.roundRect(x - 8, y - 8, 304, items.length * 27 + 44, 12); ctx.fill();
-  ctx.fillStyle = '#ffe9b0';
-  ctx.font = '800 15px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('🎯 Tonight’s escape', x + 6, y + 14);
-  items.forEach((item, i) => {
-    const iy = y + 40 + i * 27;
-    ctx.font = '700 15px system-ui, sans-serif';
-    ctx.fillStyle = item.done ? '#7ee2a0' : '#e8ecff';
-    ctx.fillText(item.done ? '☑' : '☐', x + 6, iy);
-    ctx.fillStyle = item.done ? '#9fd8ae' : '#e8ecff';
-    ctx.fillText(item.label, x + 32, iy);
-  });
-  return items.length * 27 + 52;
-}
-
-export function drawOilGauge(ctx, lantern, x, y, w) {
-  const frac = lantern.oil / 100;
-  const stateName = oilState(lantern);
-  ctx.fillStyle = '#ffe9b0';
-  ctx.font = '800 14px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('🏮 LANTERN OIL', x, y - 6);
-  pill(ctx, x, y, w, 20, 'rgba(10,14,36,0.75)');
-  const grad = ctx.createLinearGradient(x, 0, x + w, 0);
-  if (stateName === 'dying' || stateName === 'out') {
-    grad.addColorStop(0, '#ff5a3d'); grad.addColorStop(1, '#ffb84d');
-  } else {
-    grad.addColorStop(0, '#ff9a3d'); grad.addColorStop(1, '#ffe27a');
+  ctx.font = '700 30px Georgia, serif';
+  ctx.fillText('Lantern of the Sunken Garden', 46, 34);
+  ctx.fillStyle = '#e8e4f5';
+  ctx.font = 'italic 16.5px Georgia, serif';
+  ctx.fillText(
+    'Find the brass key, open the ivy gate, reach the way out — before the oil runs out.',
+    46, 62,
+  );
+  // Best-escape record, right side of the banner.
+  if (state.best != null) {
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#9fd8e8';
+    ctx.font = '700 14px Georgia, serif';
+    ctx.fillText('BEST ESCAPE', 906, 28);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 24px Georgia, serif';
+    ctx.fillText(formatClock(state.best), 906, 54);
   }
-  if (frac > 0.01) pill(ctx, x + 2, y + 2, Math.max(16, (w - 4) * frac), 16, grad);
-  ctx.font = '800 13px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  const oilText = `${Math.ceil(lantern.oil)}%${stateName === 'dying' ? ' — DYING!' : ''}`;
-  ctx.strokeStyle = 'rgba(10,14,36,0.9)'; ctx.lineWidth = 3;
-  ctx.strokeText(oilText, x + w / 2, y + 15);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(oilText, x + w / 2, y + 15);
+}
+
+export function drawControlsHint(ctx) {
+  ctx.save();
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(232, 228, 245, 0.92)';
+  ctx.font = '700 14.5px Georgia, serif';
+  ctx.fillText('Arrows / WASD — walk', 1152, 30);
+  ctx.fillText('Click a neighbour cell · R — restart', 1152, 52);
+  ctx.restore();
+}
+
+export function objectiveRows(state) {
+  const stars = state.gems.filter(Boolean).length;
+  return [
+    { text: 'Find the brass key', done: state.hasKey },
+    { text: 'Open the ivy gate', done: state.gateOpen },
+    { text: 'Reach the way out', done: state.phase === 'escaped' },
+    { text: `Gather drowned stars  ${stars}/5`, done: stars >= 5 },
+    { text: 'Refill oil at a brazier', done: !!state.hasFlask },
+  ];
+}
+
+export function drawObjectiveChecklist(ctx, state) {
+  const x = PANEL_X;
+  const y = 330;
+  const h = 140;
+  panel(ctx, x, y, PANEL_W, h);
+  ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = '700 16px Georgia, serif';
+  ctx.fillText('TONIGHT’S ESCAPE', x + 16, y + 20);
+  const rows = objectiveRows(state);
+  rows.forEach((row, i) => {
+    const ry = y + 46 + i * 19.5;
+    // Checkbox.
+    ctx.strokeStyle = row.done ? '#7ed491' : 'rgba(232, 228, 245, 0.75)';
+    ctx.lineWidth = 2;
+    roundRect(ctx, x + 16, ry - 7.5, 15, 15, 4);
+    ctx.stroke();
+    if (row.done) {
+      ctx.strokeStyle = '#7ed491';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x + 19, ry);
+      ctx.lineTo(x + 22.5, ry + 4);
+      ctx.lineTo(x + 29, ry - 5);
+      ctx.stroke();
+    }
+    ctx.fillStyle = row.done ? '#a8e6b0' : '#e8e4f5';
+    ctx.font = `${row.done ? '700' : '400'} 16px Georgia, serif`;
+    ctx.fillText(row.text, x + 42, ry + 0.5);
+  });
+}
+
+function wrapText(ctx, text, maxWidth) {
+  const words = text.split(' ');
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const trial = line ? `${line} ${word}` : word;
+    if (ctx.measureText(trial).width > maxWidth && line) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = trial;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+export function drawDialogueLine(ctx, state) {
+  const x = PANEL_X;
+  const y = 480;
+  const h = 136;
+  panel(ctx, x, y, PANEL_W, h);
+  // Little statue glyph.
+  ctx.fillStyle = '#b7b0a0';
+  ctx.beginPath();
+  ctx.arc(x + 30, y + 26, 9, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(x + 30, y + 19, 17, 5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = '#8f8674';
+  ctx.fill();
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = '700 15px Georgia, serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('THE GARDENER STATUE', x + 56, y + 24);
+  ctx.fillStyle = '#f3ecd8';
+  ctx.font = 'italic 17.5px Georgia, serif';
+  const lines = wrapText(ctx, statueLine(state), PANEL_W - 36);
+  lines.slice(0, 4).forEach((line, i) => {
+    ctx.fillText(line, x + 18, y + 54 + i * 23);
+  });
+}
+
+export function drawOilGauge(ctx, state, x, y, w) {
+  const frac = Math.max(0, Math.min(1, state.oil / OIL_MAX));
+  const mood = oilState(state.oil);
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = '700 15px Georgia, serif';
+  ctx.fillText('LANTERN OIL', x, y + 10);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = mood === 'dying' || mood === 'dark' ? '#ff9d7a' : '#9fd8e8';
+  ctx.font = '700 14px Georgia, serif';
+  ctx.fillText(
+    mood === 'dark' ? 'OUT!' : mood === 'dying' ? 'DYING — FIND A BRAZIER' : mood.toUpperCase(),
+    x + w, y + 10,
+  );
+  // Bar.
+  const barY = y + 22;
+  const barH = 26;
+  ctx.fillStyle = 'rgba(8, 10, 30, 0.9)';
+  roundRect(ctx, x, barY, w, barH, 13);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 217, 138, 0.6)';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  if (frac > 0) {
+    const g = ctx.createLinearGradient(x, 0, x + w, 0);
+    g.addColorStop(0, '#e8762a');
+    g.addColorStop(0.55, '#f2b64f');
+    g.addColorStop(1, '#ffd94d');
+    ctx.save();
+    roundRect(ctx, x, barY, w, barH, 13);
+    ctx.clip();
+    ctx.fillStyle = g;
+    ctx.fillRect(x, barY, w * frac, barH);
+    ctx.restore();
+  }
+  // Percentage, readable at any fill: white with a dark stroke.
+  const pctText = `${Math.round(state.oil)}%`;
+  ctx.font = '700 18px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(20, 12, 2, 0.9)';
+  ctx.strokeText(pctText, x + w / 2, barY + barH / 2 + 0.5);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(pctText, x + w / 2, barY + barH / 2 + 0.5);
 }
 
 export function drawRunClock(ctx, state, x, y) {
-  pill(ctx, x, y, 168, 46, 'rgba(10,14,36,0.75)');
-  ctx.fillStyle = '#ffe9b0';
-  ctx.font = '800 12px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('⏱ RUN TIME', x + 14, y + 17);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '800 24px system-ui, sans-serif';
-  ctx.fillText(formatClock(state.elapsed), x + 14, y + 41);
-  pill(ctx, x + 180, y, 150, 46, 'rgba(10,14,36,0.75)');
-  ctx.fillStyle = '#ffe9b0';
-  ctx.font = '800 12px system-ui, sans-serif';
-  ctx.fillText('👣 STEPS', x + 194, y + 17);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '800 24px system-ui, sans-serif';
-  ctx.fillText(String(state.steps), x + 194, y + 41);
-  pill(ctx, x + 342, y, 150, 46, 'rgba(10,14,36,0.75)');
-  ctx.fillStyle = '#ffe9b0';
-  ctx.font = '800 12px system-ui, sans-serif';
-  ctx.fillText('💎 STARS', x + 356, y + 17);
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '800 24px system-ui, sans-serif';
-  ctx.fillText(`${state.gems} / 5`, x + 356, y + 41);
-}
-
-// Inventory strip: two object slots — brass key and oil flask — filled
-// or silhouetted, so possession reads instantly in a screenshot.
-export function drawInventoryStrip(ctx, state, x, y) {
-  ctx.fillStyle = '#ffe9b0';
-  ctx.font = '800 12px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('🎒 INVENTORY', x, y - 6);
-  const slot = (sx, filled, drawIcon, label) => {
-    ctx.fillStyle = filled ? 'rgba(255,214,110,0.92)' : 'rgba(10,14,36,0.75)';
-    ctx.beginPath(); ctx.roundRect(sx, y, 98, 46, 10); ctx.fill();
-    ctx.strokeStyle = filled ? '#fff3cf' : 'rgba(160,175,220,0.6)';
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.roundRect(sx, y, 98, 46, 10); ctx.stroke();
-    ctx.save();
-    if (!filled) ctx.globalAlpha = 0.35;
-    drawIcon(sx + 22, y + 23);
-    ctx.restore();
-    ctx.fillStyle = filled ? '#5a3a08' : '#aab6dd';
-    ctx.font = '800 11px system-ui, sans-serif';
-    ctx.fillText(label, sx + 40, y + 20);
-    ctx.font = '700 10px system-ui, sans-serif';
-    ctx.fillText(filled ? 'held ✓' : 'not yet', sx + 40, y + 35);
-  };
-  slot(x, state.hasKey, (cx, cy) => {
-    ctx.strokeStyle = '#b97e10'; ctx.lineWidth = 4; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.arc(cx - 6, cy, 6, 0, Math.PI * 2); ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(cx, cy); ctx.lineTo(cx + 13, cy);
-    ctx.moveTo(cx + 8, cy); ctx.lineTo(cx + 8, cy + 6);
-    ctx.moveTo(cx + 13, cy); ctx.lineTo(cx + 13, cy + 8);
-    ctx.stroke();
-  }, 'BRASS');
-  slot(x + 106, state.lantern.oil > 25, (cx, cy) => {
-    ctx.fillStyle = '#e4572e';
-    ctx.beginPath(); ctx.roundRect(cx - 7, cy - 4, 14, 16, 4); ctx.fill();
-    ctx.fillStyle = '#8a4a2a';
-    ctx.fillRect(cx - 3, cy - 11, 6, 8);
-    ctx.fillStyle = '#ffd98a';
-    ctx.beginPath(); ctx.arc(cx, cy + 4, 3.4, 0, Math.PI * 2); ctx.fill();
-  }, 'OIL FLASK');
-}
-
-export function drawControlsHint(ctx, x, y) {
-  ctx.fillStyle = 'rgba(220,228,255,0.85)';
-  ctx.font = '600 14px system-ui, sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('⌨ Arrow keys / WASD to walk · click a neighbouring path · R = new garden', x, y);
-}
-
-// Finish card over the completed map: the timed, counted run, proved.
-export function drawFinishCard(ctx, state, w, h) {
-  const won = state.phase === 'escaped';
-  ctx.fillStyle = 'rgba(8,10,32,0.45)';
-  ctx.fillRect(0, 0, w, h);
-  const cw = 560, ch = 378, cx = (w - cw) / 2, cy = (h - ch) / 2 - 30;
-  const card = ctx.createLinearGradient(0, cy, 0, cy + ch);
-  card.addColorStop(0, won ? '#fff6d8' : '#2c2a4e');
-  card.addColorStop(1, won ? '#f4d98c' : '#191736');
-  ctx.fillStyle = card;
-  ctx.beginPath(); ctx.roundRect(cx, cy, cw, ch, 22); ctx.fill();
-  ctx.strokeStyle = won ? '#b97e10' : '#5a6488'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.roundRect(cx, cy, cw, ch, 22); ctx.stroke();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = won ? '#7a4a12' : '#dfe6ff';
-  ctx.font = '800 40px Georgia, serif';
-  ctx.fillText(won ? '🌅 You escaped the garden!' : '🌑 The lantern died…', w / 2, cy + 62);
-  ctx.font = '600 17px system-ui, sans-serif';
-  ctx.fillStyle = won ? '#8a5a1a' : '#aab6dd';
-  ctx.fillText(won
-    ? 'The gate relights your lantern. The statue bows.'
-    : 'Dark again. The statue will remember this keeper too.', w / 2, cy + 94);
-  const rows = [
-    ['⏱ Run time', formatClock(state.elapsed)],
-    ['👣 Steps counted', String(state.steps)],
-    ['💎 Drowned stars', `${state.gems} / 5`],
-    ['🗺 Map inked', `${Math.round(state.mapFrac * 100)}%`],
-    ['🏮 Oil remaining', `${Math.ceil(state.lantern.oil)}%`],
+  const stars = state.gems.filter(Boolean).length;
+  const pills = [
+    { label: 'RUN TIME', value: formatClock(state.clock) },
+    { label: 'STEPS', value: String(state.steps) },
+    { label: 'STARS', value: `${stars}/5` },
   ];
-  if (state.best) rows.push(['🏆 Best escape', `${formatClock(state.best.time)} · ${state.best.steps} steps`]);
-  rows.forEach(([label, value], i) => {
-    const ry = cy + 138 + i * 33;
+  let px = x;
+  ctx.textBaseline = 'middle';
+  for (const pill of pills) {
+    const w = 112;
+    panel(ctx, px, y, w, 52);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#9fd8e8';
+    ctx.font = '700 12.5px Georgia, serif';
+    ctx.fillText(pill.label, px + w / 2, y + 15);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 24px Georgia, serif';
+    ctx.fillText(pill.value, px + w / 2, y + 37);
+    px += w + 12;
+  }
+  return px - 12;
+}
+
+function drawOilFlask(ctx, x, y, held) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha = held ? 1 : 0.38;
+  // Flask body.
+  const g = ctx.createLinearGradient(-11, -16, 11, 16);
+  g.addColorStop(0, '#8a5a2a');
+  g.addColorStop(1, '#5e3c16');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(-4, -15);
+  ctx.lineTo(4, -15);
+  ctx.lineTo(6, -6);
+  ctx.quadraticCurveTo(12, 2, 10, 11);
+  ctx.quadraticCurveTo(8, 17, 0, 17);
+  ctx.quadraticCurveTo(-8, 17, -10, 11);
+  ctx.quadraticCurveTo(-12, 2, -6, -6);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(30, 18, 4, 0.8)';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  // Oil shine + cork.
+  ctx.fillStyle = 'rgba(255, 205, 110, 0.85)';
+  ctx.beginPath();
+  ctx.ellipse(-3.5, 4, 3, 7, 0.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#d9b98a';
+  roundRect(ctx, -4.5, -20, 9, 6, 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+export function drawInventoryStrip(ctx, state, x, y) {
+  const slots = [
+    { name: 'BRASS KEY', held: state.hasKey, icon: 'key' },
+    { name: 'OIL FLASK', held: !!state.hasFlask, icon: 'flask' },
+  ];
+  const slotW = 228;
+  const slotH = 64;
+  let sx = x;
+  ctx.textBaseline = 'middle';
+  for (const slot of slots) {
+    panel(ctx, sx, y, slotW, slotH);
+    if (slot.held) {
+      ctx.strokeStyle = '#ffd94d';
+      ctx.lineWidth = 2.4;
+      roundRect(ctx, sx, y, slotW, slotH, 12);
+      ctx.stroke();
+    }
+    if (slot.icon === 'key') {
+      ctx.save();
+      ctx.globalAlpha = slot.held ? 1 : 0.35;
+      drawBrassKey(ctx, sx + 40, y + slotH / 2, 1.25, -0.35);
+      ctx.restore();
+    } else {
+      drawOilFlask(ctx, sx + 40, y + slotH / 2, slot.held);
+    }
     ctx.textAlign = 'left';
-    ctx.font = '700 18px system-ui, sans-serif';
-    ctx.fillStyle = won ? '#6a4a14' : '#cfd8ff';
-    ctx.fillText(label, cx + 90, ry);
-    ctx.textAlign = 'right';
-    ctx.font = '800 20px system-ui, sans-serif';
-    ctx.fillStyle = won ? '#3a2a08' : '#ffffff';
-    ctx.fillText(value, cx + cw - 90, ry);
-  });
+    ctx.fillStyle = slot.held ? '#ffffff' : 'rgba(232, 228, 245, 0.65)';
+    ctx.font = '700 19px Georgia, serif';
+    ctx.fillText(slot.name, sx + 82, y + 22);
+    ctx.fillStyle = slot.held ? '#7ed491' : 'rgba(232, 228, 245, 0.55)';
+    ctx.font = '700 15px Georgia, serif';
+    ctx.fillText(slot.held ? '● HELD' : '○ NOT YET', sx + 82, y + 45);
+    sx += slotW + 12;
+  }
+  return sx - 12;
+}
+
+export function drawBottomStrip(ctx, state) {
+  panel(ctx, 26, STRIP_Y, 1228, STRIP_H);
+  drawOilGauge(ctx, state, 46, STRIP_Y + 14, 330);
+  drawRunClock(ctx, state, 396, STRIP_Y + 14);
+  drawInventoryStrip(ctx, state, 776, STRIP_Y + 8);
+}
+
+export function drawFinishCard(ctx, state) {
+  if (state.phase !== 'escaped' && state.phase !== 'dark') return;
+  const won = state.phase === 'escaped';
+  // Dim the garden behind the card (translucent — maze still visible).
+  ctx.fillStyle = 'rgba(6, 8, 26, 0.45)';
+  ctx.fillRect(0, 0, 1280, 720);
+
+  const w = 540;
+  const h = 408;
+  const x = (1280 - w) / 2;
+  const y = (720 - h) / 2 - 26;
+  ctx.fillStyle = 'rgba(16, 19, 48, 0.96)';
+  roundRect(ctx, x, y, w, h, 18);
+  ctx.fill();
+  ctx.strokeStyle = won ? '#ffd94d' : '#8a93b8';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
   ctx.textAlign = 'center';
-  ctx.font = '700 15px system-ui, sans-serif';
-  ctx.fillStyle = won ? '#8a5a1a' : '#aab6dd';
-  ctx.fillText('Press R or the button below for a new garden', w / 2, cy + ch - 18);
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = won ? '#ffd94d' : '#c8cdea';
+  ctx.font = '700 38px Georgia, serif';
+  ctx.fillText(won ? 'You reached the way out!' : 'The lantern went dark…', 640, y + 48);
+  ctx.fillStyle = '#e8e4f5';
+  ctx.font = 'italic 17px Georgia, serif';
+  ctx.fillText(
+    won
+      ? 'Dawn over the flooded garden. The statue approves.'
+      : 'The garden keeps its keeper tonight. Light it again.',
+    640, y + 82,
+  );
+
+  const stars = state.gems.filter(Boolean).length;
+  const rows = [
+    ['Run time', formatClock(state.clock)],
+    ['Steps counted', String(state.steps)],
+    ['Drowned stars', `${stars} / 5`],
+    ['Map inked', `${Math.round(mapFraction(state) * 100)}%`],
+    ['Oil left', `${Math.round(state.oil)}%`],
+    ['Best escape', state.best != null ? formatClock(state.best) : '—'],
+  ];
+  rows.forEach(([label, value], i) => {
+    const ry = y + 126 + i * 36;
+    if (i % 2 === 0) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+      roundRect(ctx, x + 36, ry - 16, w - 72, 32, 8);
+      ctx.fill();
+    }
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#b9c2e8';
+    ctx.font = '400 19px Georgia, serif';
+    ctx.fillText(label, x + 58, ry);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 21px Georgia, serif';
+    ctx.fillText(value, x + w - 58, ry);
+  });
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#9fd8e8';
+  ctx.font = '700 16px Georgia, serif';
+  ctx.fillText('Press R — or the button below — to walk the garden again', 640, y + h - 26);
 }

@@ -1,365 +1,824 @@
-// garden-paint.js — painting the sunken garden at dusk: flooded paths
-// that mirror the lantern, topiary hedges with lit crowns, a glowing
-// exit gate across the water, braziers, and the keeper with her lantern.
-// Everything is drawn in code; there are no image assets to load.
+// Painting the Sunken Garden: dusk sky, flooded paths, topiary hedges,
+// the glowing way out, the ivy gate, braziers, the brass key, drowned
+// stars, the gardener statue, and the keeper herself — large and
+// readable, lantern held toward her facing, reflected in the water.
+// Everything is drawn in code; leaf placement uses a deterministic
+// hash so hedges never shimmer between frames.
 
-import { COLS, ROWS, cellAt } from './maze-gen.js';
+import { COLS, ROWS, DIR_NAMES, cellAt } from './maze-gen.js';
 import { lanternRadius } from './lantern.js';
 
-export const VIEW = { x: 36, y: 88, cellW: 52, cellH: 48 };
-VIEW.w = COLS * VIEW.cellW;
-VIEW.h = ROWS * VIEW.cellH;
+export const VIEW = {
+  width: 1280,
+  height: 720,
+  mazeX: 36,
+  mazeY: 88,
+  cellW: 52,
+  cellH: 48,
+};
+VIEW.mazeW = COLS * VIEW.cellW; // 884
+VIEW.mazeH = ROWS * VIEW.cellH; // 528
 
 export function cellCenter(cx, cy) {
-  return { x: VIEW.x + (cx + 0.5) * VIEW.cellW, y: VIEW.y + (cy + 0.5) * VIEW.cellH };
+  return {
+    x: VIEW.mazeX + (cx + 0.5) * VIEW.cellW,
+    y: VIEW.mazeY + (cy + 0.5) * VIEW.cellH,
+  };
 }
 
-// Small deterministic hash so foliage and ripples never shimmer between frames.
-function hash2(x, y, salt = 0) {
-  let h = (x * 374761393 + y * 668265263 + salt * 974634211) | 0;
+// Deterministic 0..1 hash from two integers (stable leaf/stone layout).
+function hash2(a, b) {
+  let h = (a * 374761393 + b * 668265263) >>> 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-export function paintDuskSky(ctx, w, h) {
-  const sky = ctx.createLinearGradient(0, 0, 0, h);
-  sky.addColorStop(0, '#1b2450');
-  sky.addColorStop(0.45, '#2c2a5e');
-  sky.addColorStop(0.75, '#59355e');
-  sky.addColorStop(1, '#8a4a52');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, w, h);
-  // Early stars and a low moon over the garden wall.
-  ctx.fillStyle = 'rgba(255,244,214,0.8)';
-  for (let i = 0; i < 70; i++) {
-    const sx = hash2(i, 7) * w, sy = hash2(i, 13) * 150;
-    ctx.globalAlpha = 0.25 + hash2(i, 29) * 0.6;
-    ctx.fillRect(sx, sy, 2, 2);
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+export function paintDuskSky(ctx, time) {
+  const g = ctx.createLinearGradient(0, 0, 0, VIEW.height);
+  g.addColorStop(0, '#131a45');
+  g.addColorStop(0.45, '#27306b');
+  g.addColorStop(0.78, '#5b3a63');
+  g.addColorStop(1, '#8a4a52');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+
+  // Early stars.
+  ctx.fillStyle = 'rgba(255, 244, 214, 0.85)';
+  for (let i = 0; i < 90; i++) {
+    const x = hash2(i, 7) * VIEW.width;
+    const y = hash2(i, 13) * 300;
+    const r = 0.7 + hash2(i, 21) * 1.5;
+    ctx.globalAlpha = 0.35 + 0.6 * Math.abs(Math.sin(time * 0.7 + i));
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.globalAlpha = 1;
-  const moon = ctx.createRadialGradient(1180, 52, 4, 1180, 52, 60);
-  moon.addColorStop(0, 'rgba(255,240,200,0.95)');
-  moon.addColorStop(0.35, 'rgba(255,240,200,0.35)');
-  moon.addColorStop(1, 'rgba(255,240,200,0)');
-  ctx.fillStyle = moon;
-  ctx.fillRect(1100, 0, 180, 140);
-  ctx.fillStyle = '#fff3cf';
-  ctx.beginPath(); ctx.arc(1180, 52, 17, 0, Math.PI * 2); ctx.fill();
+
+  // Moon, top-right, with a soft halo.
+  const mx = 1196;
+  const my = 44;
+  const halo = ctx.createRadialGradient(mx, my, 4, mx, my, 62);
+  halo.addColorStop(0, 'rgba(255, 240, 200, 0.5)');
+  halo.addColorStop(1, 'rgba(255, 240, 200, 0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(mx - 62, my - 62, 124, 124);
+  ctx.beginPath();
+  ctx.arc(mx, my, 21, 0, Math.PI * 2);
+  ctx.fillStyle = '#f7ead0';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(mx - 8, my - 5, 17, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(39, 48, 107, 0.35)';
+  ctx.fill();
 }
 
-export function paintFloodedPaths(ctx, garden, timeMs) {
-  // The whole garden floor is ankle-deep water at dusk.
-  const water = ctx.createLinearGradient(0, VIEW.y, 0, VIEW.y + VIEW.h);
-  water.addColorStop(0, '#274b73');
-  water.addColorStop(0.6, '#1d3a5f');
-  water.addColorStop(1, '#16294a');
+export function paintFloodedPaths(ctx, state, time) {
+  const { mazeX, mazeY, mazeW, mazeH, cellW, cellH } = VIEW;
+  // Stone bed under the whole garden.
+  ctx.fillStyle = '#2c3358';
+  roundRect(ctx, mazeX - 10, mazeY - 10, mazeW + 20, mazeH + 20, 14);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 217, 138, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Flooded path water.
+  const water = ctx.createLinearGradient(0, mazeY, 0, mazeY + mazeH);
+  water.addColorStop(0, '#2e5f7a');
+  water.addColorStop(0.55, '#27506e');
+  water.addColorStop(1, '#1e4060');
   ctx.fillStyle = water;
-  ctx.fillRect(VIEW.x - 10, VIEW.y - 10, VIEW.w + 20, VIEW.h + 20);
-  // Ripple streaks catching the sky.
-  ctx.strokeStyle = 'rgba(170,205,255,0.28)';
-  ctx.lineWidth = 2;
-  for (let y = 0; y < ROWS; y++) {
-    for (let x = 0; x < COLS; x++) {
-      const c = cellCenter(x, y);
-      const drift = Math.sin(timeMs / 900 + hash2(x, y) * 6.28) * 3;
-      ctx.beginPath();
-      ctx.moveTo(c.x - 14 + drift, c.y + 12 + hash2(x, y, 3) * 8);
-      ctx.lineTo(c.x + 6 + drift, c.y + 12 + hash2(x, y, 3) * 8);
-      ctx.stroke();
+  ctx.fillRect(mazeX, mazeY, mazeW, mazeH);
+
+  // Per-cell tint variation + ripple streaks + stone edging dots.
+  for (let cy = 0; cy < ROWS; cy++) {
+    for (let cx = 0; cx < COLS; cx++) {
+      const x = mazeX + cx * cellW;
+      const y = mazeY + cy * cellH;
+      const tint = hash2(cx * 3 + 1, cy * 5 + 2);
+      ctx.fillStyle = tint > 0.5
+        ? 'rgba(140, 210, 235, 0.07)'
+        : 'rgba(6, 18, 40, 0.10)';
+      ctx.fillRect(x, y, cellW, cellH);
+
+      ctx.strokeStyle = 'rgba(190, 230, 250, 0.35)';
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      for (let s = 0; s < 2; s++) {
+        const rx = x + 8 + hash2(cx * 7 + s, cy * 11) * (cellW - 26);
+        const ry = y + 10 + hash2(cx * 13, cy * 7 + s) * (cellH - 20)
+          + Math.sin(time * 1.6 + cx + cy * 2 + s * 3) * 1.2;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx + 11 + hash2(s, cx + cy) * 8, ry);
+        ctx.stroke();
+      }
+
+      // Pale stepping stones along the cell's south edge.
+      ctx.fillStyle = 'rgba(214, 205, 180, 0.5)';
+      for (let s = 0; s < 3; s++) {
+        const sx = x + 9 + s * 17 + hash2(cx + s, cy) * 4;
+        ctx.beginPath();
+        ctx.ellipse(sx, y + cellH - 4, 5.5, 2.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
-  // Stone edging around the garden.
-  ctx.strokeStyle = '#0e1730';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(VIEW.x - 12, VIEW.y - 12, VIEW.w + 24, VIEW.h + 24);
-  ctx.strokeStyle = 'rgba(255,210,120,0.35)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(VIEW.x - 15, VIEW.y - 15, VIEW.w + 30, VIEW.h + 30);
 }
 
-// Hedges are the walls: thick topiary blocks with a lit crown of leaves.
-export function paintHedges(ctx, garden) {
-  const { cells } = garden;
-  const hedge = (x, y, w, h, seedX, seedY) => {
-    const g = ctx.createLinearGradient(x, y, x, y + h);
-    g.addColorStop(0, '#2e6b46');
-    g.addColorStop(0.35, '#1f5236');
-    g.addColorStop(1, '#123524');
-    ctx.fillStyle = g;
+// One topiary hedge block along a wall segment.
+function hedgeBlock(ctx, x, y, w, h, seedA, seedB) {
+  const g = ctx.createLinearGradient(x, y, x, y + h);
+  g.addColorStop(0, '#3f7a3a');
+  g.addColorStop(0.5, '#2c5c2e');
+  g.addColorStop(1, '#1d4223');
+  ctx.fillStyle = g;
+  roundRect(ctx, x, y, w, h, Math.min(8, h / 2, w / 2));
+  ctx.fill();
+
+  // Leaf clusters (deterministic positions).
+  const leaves = Math.max(3, Math.floor((w * h) / 130));
+  for (let i = 0; i < leaves; i++) {
+    const lx = x + 4 + hash2(seedA * 31 + i, seedB * 17) * Math.max(1, w - 8);
+    const ly = y + 3 + hash2(seedA * 13, seedB * 29 + i) * Math.max(1, h - 6);
+    const lr = 3.4 + hash2(i, seedA + seedB) * 3.6;
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 9);
+    ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+    ctx.fillStyle = hash2(i * 3, seedB) > 0.55
+      ? 'rgba(110, 190, 92, 0.75)'
+      : 'rgba(38, 92, 44, 0.85)';
     ctx.fill();
-    // Leaf clusters on the crown.
-    for (let i = 0; i < Math.max(3, (w * h) / 260); i++) {
-      const lx = x + 4 + hash2(seedX, seedY, i) * Math.max(1, w - 8);
-      const ly = y + 3 + hash2(seedY, seedX, i + 40) * Math.max(1, h * 0.55);
-      ctx.fillStyle = hash2(seedX, i, seedY) > 0.5 ? 'rgba(126,204,140,0.55)' : 'rgba(74,160,102,0.6)';
-      ctx.beginPath(); ctx.arc(lx, ly, 3.4, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Dusk rim light along the top edge.
+  ctx.strokeStyle = 'rgba(255, 176, 102, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x + 3, y + 2);
+  ctx.lineTo(x + w - 3, y + 2);
+  ctx.stroke();
+}
+
+export function paintHedges(ctx, state) {
+  const { mazeX, mazeY, cellW, cellH } = VIEW;
+  const T = 15; // hedge thickness
+  // Draw each wall once: north + west of every cell, plus the far
+  // south and east boundary rows.
+  for (let cy = 0; cy < ROWS; cy++) {
+    for (let cx = 0; cx < COLS; cx++) {
+      const cell = cellAt(state.maze, cx, cy);
+      const x = mazeX + cx * cellW;
+      const y = mazeY + cy * cellH;
+      if (cell.walls.N) hedgeBlock(ctx, x - 2, y - T / 2, cellW + 4, T, cx, cy * 2);
+      if (cell.walls.W) hedgeBlock(ctx, x - T / 2, y - 2, T, cellH + 4, cx * 2 + 1, cy);
+      if (cy === ROWS - 1 && cell.walls.S) {
+        hedgeBlock(ctx, x - 2, y + cellH - T / 2, cellW + 4, T, cx, cy * 2 + 1);
+      }
+      if (cx === COLS - 1 && cell.walls.E) {
+        hedgeBlock(ctx, x + cellW - T / 2, y - 2, T, cellH + 4, cx * 2 + 2, cy);
+      }
     }
-    // Dusk rim light on top.
-    ctx.fillStyle = 'rgba(255,176,102,0.35)';
-    ctx.beginPath(); ctx.roundRect(x + 2, y + 1, w - 4, 4, 2); ctx.fill();
-  };
-  const T = 17; // hedge thickness
-  for (const cell of cells) {
-    const px = VIEW.x + cell.x * VIEW.cellW;
-    const py = VIEW.y + cell.y * VIEW.cellH;
-    if (cell.walls[0]) hedge(px - 2, py - T / 2, VIEW.cellW + 4, T, cell.x, cell.y * 3);
-    if (cell.walls[3]) hedge(px - T / 2, py - 2, T, VIEW.cellH + 4, cell.x * 5, cell.y);
-    if (cell.y === ROWS - 1 && cell.walls[2]) hedge(px - 2, py + VIEW.cellH - T / 2, VIEW.cellW + 4, T, cell.x, 99);
-    if (cell.x === COLS - 1 && cell.walls[1]) hedge(px + VIEW.cellW - T / 2, py - 2, T, VIEW.cellH + 4, 77, cell.y);
+  }
+  // Corner posts where hedges meet, so joints read as planted topiary.
+  ctx.fillStyle = '#2c5c2e';
+  for (let cy = 0; cy <= ROWS; cy++) {
+    for (let cx = 0; cx <= COLS; cx++) {
+      const x = mazeX + cx * cellW;
+      const y = mazeY + cy * cellH;
+      ctx.beginPath();
+      ctx.arc(x, y, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(x - 1.5, y - 2, 3.4, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(110, 190, 92, 0.8)';
+      ctx.fill();
+      ctx.fillStyle = '#2c5c2e';
+    }
   }
 }
 
-export function paintExitGate(ctx, garden, timeMs, gateOpen) {
-  const c = cellCenter(garden.exit.x, garden.exit.y);
-  const pulse = 0.75 + Math.sin(timeMs / 420) * 0.25;
-  const glow = ctx.createRadialGradient(c.x, c.y, 2, c.x, c.y, 95);
-  glow.addColorStop(0, `rgba(255,224,130,${0.85 * pulse})`);
-  glow.addColorStop(0.5, `rgba(255,180,80,${0.35 * pulse})`);
-  glow.addColorStop(1, 'rgba(255,180,80,0)');
+export function paintExitGate(ctx, state, time) {
+  const c = cellCenter(state.maze.exit.x, state.maze.exit.y);
+  const pulse = 0.75 + 0.25 * Math.sin(time * 2.4);
+  // Glow spilling from the door of light.
+  const glow = ctx.createRadialGradient(c.x, c.y, 4, c.x, c.y, 74);
+  glow.addColorStop(0, `rgba(255, 224, 130, ${0.75 * pulse})`);
+  glow.addColorStop(1, 'rgba(255, 224, 130, 0)');
   ctx.fillStyle = glow;
-  ctx.fillRect(c.x - 100, c.y - 100, 200, 200);
-  // Stone arch with a door of light.
-  ctx.fillStyle = '#3a4266';
-  ctx.beginPath(); ctx.roundRect(c.x - 21, c.y - 26, 42, 52, 8); ctx.fill();
+  ctx.fillRect(c.x - 74, c.y - 74, 148, 148);
+
+  // Stone arch.
+  ctx.strokeStyle = '#c9b48a';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.arc(c.x, c.y + 14, 21, Math.PI, 0);
+  ctx.stroke();
+  ctx.fillStyle = '#b39b6d';
+  ctx.fillRect(c.x - 25, c.y + 10, 8, 16);
+  ctx.fillRect(c.x + 17, c.y + 10, 8, 16);
+
+  // Door of light.
   const door = ctx.createLinearGradient(0, c.y - 22, 0, c.y + 24);
   door.addColorStop(0, '#fff6d8');
-  door.addColorStop(1, '#ffb84d');
+  door.addColorStop(1, '#ffc766');
   ctx.fillStyle = door;
   ctx.beginPath();
+  ctx.moveTo(c.x - 16, c.y + 24);
+  ctx.lineTo(c.x - 16, c.y - 4);
+  ctx.arc(c.x, c.y - 4, 16, Math.PI, 0);
+  ctx.lineTo(c.x + 16, c.y + 24);
+  ctx.closePath();
+  ctx.fill();
+
+  // Light path on the water leading in.
+  ctx.fillStyle = `rgba(255, 224, 130, ${0.35 * pulse})`;
+  ctx.beginPath();
   ctx.moveTo(c.x - 13, c.y + 24);
-  ctx.lineTo(c.x - 13, c.y - 8);
-  ctx.quadraticCurveTo(c.x, c.y - 26, c.x + 13, c.y - 8);
   ctx.lineTo(c.x + 13, c.y + 24);
-  ctx.closePath(); ctx.fill();
+  ctx.lineTo(c.x + 24, c.y + 44);
+  ctx.lineTo(c.x - 24, c.y + 44);
+  ctx.closePath();
+  ctx.fill();
 }
 
-export function paintIvyGate(ctx, garden, gateOpen, swing) {
-  if (gateOpen && swing >= 1) return;
-  const c = cellCenter(garden.gate.x, garden.gate.y);
-  const angle = gateOpen ? swing * 1.9 : 0;
-  ctx.save();
-  ctx.translate(c.x - 20, c.y);
-  ctx.rotate(-angle * 0.55);
-  ctx.scale(1 - angle * 0.45, 1);
-  // Iron bars wrapped in ivy.
-  ctx.fillStyle = 'rgba(24,40,34,0.92)';
-  ctx.beginPath(); ctx.roundRect(0, -24, 40, 48, 6); ctx.fill();
-  ctx.strokeStyle = '#9fb4a8';
-  ctx.lineWidth = 3;
-  for (let i = 0; i < 5; i++) {
-    ctx.beginPath(); ctx.moveTo(5 + i * 8, -22); ctx.lineTo(5 + i * 8, 22); ctx.stroke();
-  }
-  ctx.strokeStyle = '#57a773';
-  ctx.lineWidth = 3;
+export function paintIvyGate(ctx, state) {
+  const c = cellCenter(state.maze.gate.x, state.maze.gate.y);
+  const swing = state.gateSwing || 0; // 0 shut … 1 open
+  const w = 40;
+  const h = 44;
+  const x = c.x - w / 2;
+  const y = c.y - h / 2 + 2;
+
+  // Stone posts.
+  ctx.fillStyle = '#8d8271';
+  roundRect(ctx, x - 6, y - 4, 9, h + 8, 3);
+  ctx.fill();
+  roundRect(ctx, x + w - 3, y - 4, 9, h + 8, 3);
+  ctx.fill();
+  ctx.fillStyle = '#a89a80';
   ctx.beginPath();
-  ctx.moveTo(2, 20); ctx.quadraticCurveTo(14, -6, 26, 12); ctx.quadraticCurveTo(34, 22, 38, -14);
-  ctx.stroke();
-  for (let i = 0; i < 9; i++) {
-    ctx.fillStyle = i % 2 ? '#6fbf8a' : '#4c9a68';
+  ctx.arc(x - 1.5, y - 6, 6, 0, Math.PI * 2);
+  ctx.arc(x + w + 1.5, y - 6, 6, 0, Math.PI * 2);
+  ctx.fill();
+
+  // The barred door, foreshortened as it swings open.
+  const doorW = w * (1 - swing * 0.82);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y - 6, w, h + 12);
+  ctx.clip();
+  ctx.fillStyle = 'rgba(24, 30, 44, 0.55)';
+  ctx.fillRect(x, y, doorW, h);
+  ctx.strokeStyle = '#3a4157';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(x + 2, y + 2, Math.max(4, doorW - 4), h - 4);
+  ctx.lineWidth = 3.4;
+  ctx.strokeStyle = '#59637e';
+  const bars = 5;
+  for (let i = 1; i < bars; i++) {
+    const bx = x + (doorW / bars) * i;
     ctx.beginPath();
-    ctx.arc(4 + hash2(i, 5) * 34, -20 + hash2(i, 9) * 42, 4.5, 0, Math.PI * 2);
+    ctx.moveTo(bx, y + 3);
+    ctx.lineTo(bx, y + h - 3);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(x + 2, y + h / 2);
+  ctx.lineTo(x + doorW - 2, y + h / 2);
+  ctx.stroke();
+
+  // Ivy crawling over the bars.
+  for (let i = 0; i < 16; i++) {
+    const ix = x + hash2(i, 41) * Math.max(6, doorW);
+    const iy = y + hash2(i, 43) * h;
+    ctx.beginPath();
+    ctx.arc(ix, iy, 3.6 + hash2(i, 47) * 3, 0, Math.PI * 2);
+    ctx.fillStyle = hash2(i, 53) > 0.5 ? 'rgba(84, 160, 74, 0.9)' : 'rgba(46, 110, 52, 0.9)';
     ctx.fill();
   }
-  // Brass lock.
-  ctx.fillStyle = '#e8b64c';
-  ctx.beginPath(); ctx.roundRect(14, -4, 13, 12, 3); ctx.fill();
-  ctx.strokeStyle = '#e8b64c'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(20.5, -4, 5, Math.PI, 0); ctx.stroke();
+  ctx.restore();
+
+  // Brass lock (gone once the gate has swung).
+  if (swing < 0.35) {
+    const lx = x + doorW - 8;
+    const ly = y + h / 2;
+    ctx.strokeStyle = '#d9a441';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(lx, ly - 5, 5.5, Math.PI, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#e8b64c';
+    roundRect(ctx, lx - 7, ly - 5, 14, 13, 3);
+    ctx.fill();
+    ctx.fillStyle = '#5a3c08';
+    ctx.beginPath();
+    ctx.arc(lx, ly + 1, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(lx - 1, ly + 1, 2, 4);
+  }
+}
+
+export function paintBraziers(ctx, state, time) {
+  state.maze.braziers.forEach((b, i) => {
+    const c = cellCenter(b.x, b.y);
+    const flicker = 0.85 + 0.15 * Math.sin(time * 9 + i * 2.4);
+    const glow = ctx.createRadialGradient(c.x, c.y - 8, 3, c.x, c.y - 8, 52 * flicker);
+    glow.addColorStop(0, 'rgba(255, 170, 70, 0.55)');
+    glow.addColorStop(1, 'rgba(255, 140, 50, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(c.x - 54, c.y - 62, 108, 108);
+
+    // Tripod legs.
+    ctx.strokeStyle = '#4a3a28';
+    ctx.lineWidth = 3.4;
+    ctx.lineCap = 'round';
+    for (const dx of [-11, 0, 11]) {
+      ctx.beginPath();
+      ctx.moveTo(c.x + dx * 0.45, c.y + 2);
+      ctx.lineTo(c.x + dx, c.y + 19);
+      ctx.stroke();
+    }
+    // Bowl.
+    ctx.beginPath();
+    ctx.moveTo(c.x - 17, c.y - 6);
+    ctx.quadraticCurveTo(c.x, c.y + 10, c.x + 17, c.y - 6);
+    ctx.closePath();
+    ctx.fillStyle = '#6e5136';
+    ctx.fill();
+    ctx.strokeStyle = '#3d2c1a';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y - 6, 17, 4.4, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#2e1f10';
+    ctx.fill();
+
+    // Flame: layered teardrops.
+    const fh = 24 * flicker;
+    const flame = (wHalf, height, color, sway) => {
+      ctx.beginPath();
+      ctx.moveTo(c.x - wHalf, c.y - 7);
+      ctx.quadraticCurveTo(c.x - wHalf * 0.4 + sway, c.y - 7 - height * 0.6, c.x + sway, c.y - 7 - height);
+      ctx.quadraticCurveTo(c.x + wHalf * 0.4 + sway, c.y - 7 - height * 0.6, c.x + wHalf, c.y - 7);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+    };
+    const sway = Math.sin(time * 7 + i * 3) * 2.4;
+    flame(10, fh, 'rgba(240, 110, 40, 0.92)', sway);
+    flame(6.6, fh * 0.78, 'rgba(255, 176, 66, 0.95)', sway * 1.2);
+    flame(3.4, fh * 0.52, 'rgba(255, 240, 190, 0.98)', sway * 1.4);
+  });
+}
+
+export function paintKeyAndGems(ctx, state, time) {
+  // Drowned stars: cyan gems bobbing on the water.
+  state.maze.gems.forEach((g, i) => {
+    if (state.gems[i]) return;
+    const c = cellCenter(g.x, g.y);
+    const bob = Math.sin(time * 2.2 + i * 1.7) * 2.4;
+    const glow = ctx.createRadialGradient(c.x, c.y + bob, 2, c.x, c.y + bob, 26);
+    glow.addColorStop(0, 'rgba(110, 230, 250, 0.6)');
+    glow.addColorStop(1, 'rgba(110, 230, 250, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(c.x - 26, c.y - 26 + bob, 52, 52);
+
+    ctx.save();
+    ctx.translate(c.x, c.y + bob);
+    ctx.rotate(Math.sin(time * 1.4 + i) * 0.16);
+    ctx.beginPath();
+    ctx.moveTo(0, -13);
+    ctx.lineTo(8, -2);
+    ctx.lineTo(4.5, 11);
+    ctx.lineTo(-4.5, 11);
+    ctx.lineTo(-8, -2);
+    ctx.closePath();
+    const gem = ctx.createLinearGradient(0, -13, 0, 11);
+    gem.addColorStop(0, '#c8f6ff');
+    gem.addColorStop(0.55, '#3fc6de');
+    gem.addColorStop(1, '#1a7d9b');
+    ctx.fillStyle = gem;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(230, 255, 255, 0.9)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, -13);
+    ctx.lineTo(0, 11);
+    ctx.moveTo(-8, -2);
+    ctx.lineTo(8, -2);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    ctx.restore();
+
+    // Ripple ring under the gem.
+    ctx.strokeStyle = 'rgba(170, 235, 250, 0.5)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y + 13, 13 + Math.sin(time * 2.2 + i) * 2, 4, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  // The brass key, floating with a golden halo until taken.
+  if (!state.hasKey) {
+    const c = cellCenter(state.maze.key.x, state.maze.key.y);
+    const bob = Math.sin(time * 2.6) * 2.6;
+    const glow = ctx.createRadialGradient(c.x, c.y + bob, 2, c.x, c.y + bob, 34);
+    glow.addColorStop(0, 'rgba(255, 210, 90, 0.75)');
+    glow.addColorStop(1, 'rgba(255, 210, 90, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(c.x - 34, c.y - 34 + bob, 68, 68);
+    drawBrassKey(ctx, c.x, c.y + bob, 1.15, -0.5);
+  }
+}
+
+// A brass key drawn in code — reused by the inventory strip.
+export function drawBrassKey(ctx, x, y, scale = 1, angle = 0) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+  ctx.strokeStyle = '#e8b64c';
+  ctx.lineWidth = 4.4;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(-9, 0, 7, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-2.5, 0);
+  ctx.lineTo(16, 0);
+  ctx.stroke();
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(10, 0);
+  ctx.lineTo(10, 7);
+  ctx.moveTo(16, 0);
+  ctx.lineTo(16, 9);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255, 244, 200, 0.85)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(-9, 0, 7, Math.PI * 0.9, Math.PI * 1.7);
+  ctx.stroke();
   ctx.restore();
 }
 
-export function paintBraziers(ctx, garden, timeMs) {
-  for (const b of garden.braziers) {
-    const c = cellCenter(b.x, b.y);
-    const flick = Math.sin(timeMs / 110 + b.x * 3 + b.y) * 2;
-    const glow = ctx.createRadialGradient(c.x, c.y - 8, 2, c.x, c.y - 8, 62);
-    glow.addColorStop(0, 'rgba(255,190,90,0.75)');
-    glow.addColorStop(1, 'rgba(255,140,50,0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(c.x - 64, c.y - 72, 128, 128);
-    // Stone bowl on a tripod.
-    ctx.strokeStyle = '#2c3350'; ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(c.x - 9, c.y + 16); ctx.lineTo(c.x, c.y + 2);
-    ctx.moveTo(c.x + 9, c.y + 16); ctx.lineTo(c.x, c.y + 2);
-    ctx.stroke();
-    ctx.fillStyle = '#454e74';
-    ctx.beginPath(); ctx.ellipse(c.x, c.y + 1, 15, 6, 0, 0, Math.PI * 2); ctx.fill();
-    // Flame.
-    const flame = ctx.createLinearGradient(0, c.y - 26, 0, c.y);
-    flame.addColorStop(0, '#fff3b0');
-    flame.addColorStop(0.55, '#ffb84d');
-    flame.addColorStop(1, '#ff7a2f');
-    ctx.fillStyle = flame;
-    ctx.beginPath();
-    ctx.moveTo(c.x - 8, c.y);
-    ctx.quadraticCurveTo(c.x - 9, c.y - 16, c.x + flick, c.y - 27);
-    ctx.quadraticCurveTo(c.x + 9, c.y - 16, c.x + 8, c.y);
-    ctx.closePath(); ctx.fill();
-  }
-}
+export function paintStatue(ctx, state, time) {
+  const c = cellCenter(state.maze.statue.x, state.maze.statue.y);
+  // Plinth in the water.
+  ctx.fillStyle = '#7d7466';
+  roundRect(ctx, c.x - 17, c.y + 12, 34, 10, 3);
+  ctx.fill();
+  ctx.fillStyle = '#968b78';
+  roundRect(ctx, c.x - 13, c.y + 5, 26, 9, 3);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(170, 235, 250, 0.45)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.ellipse(c.x, c.y + 23, 24 + Math.sin(time * 1.8) * 2, 5, 0, 0, Math.PI * 2);
+  ctx.stroke();
 
-export function paintKeyAndGems(ctx, garden, state, timeMs) {
-  if (!state.hasKey) {
-    const c = cellCenter(garden.key.x, garden.key.y);
-    const bob = Math.sin(timeMs / 380) * 3;
-    const glow = ctx.createRadialGradient(c.x, c.y + bob, 2, c.x, c.y + bob, 44);
-    glow.addColorStop(0, 'rgba(255,220,120,0.8)');
-    glow.addColorStop(1, 'rgba(255,220,120,0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(c.x - 46, c.y - 46 + bob, 92, 92);
-    ctx.strokeStyle = '#f2c14e'; ctx.lineWidth = 5; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.arc(c.x - 9, c.y + bob, 8, 0, Math.PI * 2); ctx.stroke();
+  // Robed gardener figure, stone grey with moss.
+  const stone = ctx.createLinearGradient(c.x - 14, c.y - 30, c.x + 14, c.y + 8);
+  stone.addColorStop(0, '#b7b0a0');
+  stone.addColorStop(1, '#7e7768');
+  ctx.fillStyle = stone;
+  ctx.beginPath();
+  ctx.moveTo(c.x - 13, c.y + 7);
+  ctx.quadraticCurveTo(c.x - 11, c.y - 16, c.x - 6, c.y - 22);
+  ctx.lineTo(c.x + 6, c.y - 22);
+  ctx.quadraticCurveTo(c.x + 11, c.y - 16, c.x + 13, c.y + 7);
+  ctx.closePath();
+  ctx.fill();
+  // Head + wide gardener hat.
+  ctx.beginPath();
+  ctx.arc(c.x, c.y - 27, 7.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(c.x, c.y - 32, 15, 4.4, 0, 0, Math.PI * 2);
+  ctx.fillStyle = '#8f8674';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(c.x, c.y - 34, 7, Math.PI, 0);
+  ctx.fill();
+  // Arms cradling a watering can.
+  ctx.strokeStyle = '#8f8674';
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(c.x - 8, c.y - 14);
+  ctx.quadraticCurveTo(c.x - 13, c.y - 2, c.x - 5, c.y + 1);
+  ctx.moveTo(c.x + 8, c.y - 14);
+  ctx.quadraticCurveTo(c.x + 13, c.y - 2, c.x + 5, c.y + 1);
+  ctx.stroke();
+  ctx.fillStyle = '#6e6759';
+  roundRect(ctx, c.x - 6, c.y - 3, 12, 9, 2);
+  ctx.fill();
+  // Moss patches.
+  for (let i = 0; i < 7; i++) {
     ctx.beginPath();
-    ctx.moveTo(c.x - 2, c.y + bob); ctx.lineTo(c.x + 16, c.y + bob);
-    ctx.moveTo(c.x + 10, c.y + bob); ctx.lineTo(c.x + 10, c.y + bob + 8);
-    ctx.moveTo(c.x + 16, c.y + bob); ctx.lineTo(c.x + 16, c.y + bob + 10);
-    ctx.stroke();
-  }
-  for (const gem of garden.gems) {
-    if (gem.taken) continue;
-    const c = cellCenter(gem.x, gem.y);
-    const bob = Math.sin(timeMs / 460 + gem.x) * 2.5;
-    ctx.fillStyle = '#7ee8fa';
-    ctx.beginPath();
-    ctx.moveTo(c.x, c.y - 13 + bob);
-    ctx.lineTo(c.x + 9, c.y - 2 + bob);
-    ctx.lineTo(c.x, c.y + 12 + bob);
-    ctx.lineTo(c.x - 9, c.y - 2 + bob);
-    ctx.closePath(); ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.75)';
-    ctx.beginPath();
-    ctx.moveTo(c.x, c.y - 13 + bob);
-    ctx.lineTo(c.x + 9, c.y - 2 + bob);
-    ctx.lineTo(c.x - 9, c.y - 2 + bob);
-    ctx.closePath(); ctx.fill();
-  }
-}
-
-export function paintStatue(ctx, garden) {
-  const c = cellCenter(garden.statue.x, garden.statue.y);
-  ctx.fillStyle = 'rgba(10,16,34,0.35)';
-  ctx.beginPath(); ctx.ellipse(c.x, c.y + 20, 20, 6, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#5a6488';
-  ctx.beginPath(); ctx.roundRect(c.x - 13, c.y + 8, 26, 12, 3); ctx.fill(); // plinth
-  ctx.fillStyle = '#6d779c';
-  ctx.beginPath(); // robe
-  ctx.moveTo(c.x - 11, c.y + 10);
-  ctx.quadraticCurveTo(c.x - 9, c.y - 12, c.x, c.y - 14);
-  ctx.quadraticCurveTo(c.x + 9, c.y - 12, c.x + 11, c.y + 10);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#828db1';
-  ctx.beginPath(); ctx.arc(c.x, c.y - 19, 8, 0, Math.PI * 2); ctx.fill(); // head
-  ctx.fillStyle = '#57a773'; // moss + leaf crown
-  for (let i = 0; i < 6; i++) {
-    ctx.beginPath();
-    ctx.arc(c.x - 8 + i * 3.4, c.y - 25 + (i % 2) * 2, 3.2, 0, Math.PI * 2);
+    ctx.arc(
+      c.x - 10 + hash2(i, 61) * 20,
+      c.y - 20 + hash2(i, 67) * 26,
+      2.6 + hash2(i, 71) * 2.6,
+      0, Math.PI * 2,
+    );
+    ctx.fillStyle = 'rgba(84, 160, 74, 0.75)';
     ctx.fill();
   }
+  // Eyes that glow faintly when the keeper is near.
+  const near = Math.abs(state.keeper.x - state.maze.statue.x)
+    + Math.abs(state.keeper.y - state.maze.statue.y) <= 3;
+  ctx.fillStyle = near ? '#ffd94d' : 'rgba(60, 55, 45, 0.8)';
+  ctx.beginPath();
+  ctx.arc(c.x - 2.8, c.y - 27.5, 1.3, 0, Math.PI * 2);
+  ctx.arc(c.x + 2.8, c.y - 27.5, 1.3, 0, Math.PI * 2);
+  ctx.fill();
 }
 
-// The keeper: teal cloak, warm scarf, lantern held out front. Large enough
-// to read at thumbnail size — she is the character in every screenshot.
-export function paintKeeper(ctx, px, py, facing, lantern, timeMs, walking) {
+const FACE_VEC = { N: [0, -1], E: [1, 0], S: [0, 1], W: [-1, 0] };
+
+export function paintKeeper(ctx, state, time) {
+  const k = state.keeper;
+  const cx = VIEW.mazeX + (k.px + 0.5) * VIEW.cellW;
+  const feetY = VIEW.mazeY + (k.py + 0.5) * VIEW.cellH + 20;
+  const bob = k.moving ? Math.abs(Math.sin(time * 11)) * 2.6 : Math.sin(time * 2) * 0.8;
+  const [fx, fy] = FACE_VEC[k.face] || [0, -1];
+
+  // Lantern glow pool on the water.
+  const glowR = lanternRadius(state.oil, time) * 0.62;
+  const pool = ctx.createRadialGradient(cx + fx * 16, feetY - 16, 4, cx + fx * 16, feetY - 16, glowR);
+  pool.addColorStop(0, 'rgba(255, 196, 92, 0.42)');
+  pool.addColorStop(1, 'rgba(255, 196, 92, 0)');
+  ctx.fillStyle = pool;
+  ctx.fillRect(cx - glowR, feetY - 16 - glowR, glowR * 2, glowR * 2);
+
+  // Reflection: a soft flipped silhouette in the flooded path.
   ctx.save();
-  ctx.translate(px, py);
-  ctx.scale(1.32, 1.32);
-  ctx.translate(-px, -py);
-  const bob = walking ? Math.abs(Math.sin(timeMs / 130)) * 3 : Math.sin(timeMs / 700) * 1.2;
-  const y = py - bob;
-  // Reflection in the floodwater.
-  ctx.fillStyle = 'rgba(120,200,220,0.20)';
-  ctx.beginPath(); ctx.ellipse(px, py + 24, 17, 5, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = 'rgba(8,12,28,0.4)';
-  ctx.beginPath(); ctx.ellipse(px, py + 21, 15, 5, 0, 0, Math.PI * 2); ctx.fill();
-  // Cloak.
-  const cloak = ctx.createLinearGradient(0, y - 26, 0, y + 22);
-  cloak.addColorStop(0, '#27b3b0');
-  cloak.addColorStop(1, '#146b7a');
+  ctx.globalAlpha = 0.28;
+  ctx.translate(cx, feetY + 4);
+  ctx.scale(1, -0.55);
+  ctx.fillStyle = '#0e5a63';
+  ctx.beginPath();
+  ctx.moveTo(-15, 0);
+  ctx.quadraticCurveTo(-12, -38, -6, -46);
+  ctx.lineTo(6, -46);
+  ctx.quadraticCurveTo(12, -38, 15, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Ripple ring at her feet.
+  ctx.strokeStyle = 'rgba(190, 230, 250, 0.55)';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.ellipse(cx, feetY + 2, 17 + Math.sin(time * 3) * 2, 5, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const topY = feetY - bob;
+  // Cloak (teal, ~1.3x cell height so she reads at thumbnail size).
+  const cloak = ctx.createLinearGradient(cx - 17, topY - 58, cx + 17, topY);
+  cloak.addColorStop(0, '#14919b');
+  cloak.addColorStop(0.6, '#0e6e7c');
+  cloak.addColorStop(1, '#0a4f5e');
   ctx.fillStyle = cloak;
   ctx.beginPath();
-  ctx.moveTo(px - 15, y + 21);
-  ctx.quadraticCurveTo(px - 16, y - 8, px - 7, y - 20);
-  ctx.lineTo(px + 7, y - 20);
-  ctx.quadraticCurveTo(px + 16, y - 8, px + 15, y + 21);
-  ctx.quadraticCurveTo(px, y + 16, px - 15, y + 21);
-  ctx.closePath(); ctx.fill();
-  ctx.fillStyle = 'rgba(255,209,102,0.85)'; // cloak trim
-  ctx.fillRect(px - 2, y - 18, 4, 36);
-  // Head + hair bun + scarf.
-  ctx.fillStyle = '#f2c09a';
-  ctx.beginPath(); ctx.arc(px, y - 27, 10.5, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#3a2a3f';
-  ctx.beginPath(); ctx.arc(px, y - 31, 10.5, Math.PI * 0.95, Math.PI * 2.05); ctx.fill();
-  ctx.beginPath(); ctx.arc(px + 9, y - 36, 5, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#e4572e';
-  ctx.beginPath(); ctx.roundRect(px - 10, y - 19, 20, 7, 3.5); ctx.fill();
-  ctx.fillStyle = '#26203a';
-  ctx.beginPath(); ctx.arc(px - 3.6, y - 26, 1.7, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(px + 3.6, y - 26, 1.7, 0, Math.PI * 2); ctx.fill();
-  // Arm + lantern, held toward facing.
-  const lx = px + facing.x * 24;
-  const ly = y - 4 + facing.y * 10;
-  ctx.strokeStyle = '#f2c09a'; ctx.lineWidth = 6; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(px + facing.x * 8, y - 8); ctx.lineTo(lx, ly - 8); ctx.stroke();
-  const oilFrac = lantern.oil / 100;
-  const glow = ctx.createRadialGradient(lx, ly, 2, lx, ly, 46 + oilFrac * 40);
-  glow.addColorStop(0, `rgba(255,226,140,${0.55 + oilFrac * 0.4})`);
-  glow.addColorStop(1, 'rgba(255,190,90,0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(lx - 90, ly - 90, 180, 180);
-  ctx.fillStyle = '#2c3350';
-  ctx.beginPath(); ctx.roundRect(lx - 8, ly - 11, 16, 22, 3); ctx.fill();
-  const glass = ctx.createLinearGradient(0, ly - 8, 0, ly + 9);
-  glass.addColorStop(0, '#fff6d8');
-  glass.addColorStop(1, oilFrac < 0.25 ? '#ff8a3d' : '#ffc84d');
-  ctx.fillStyle = glass;
-  ctx.beginPath(); ctx.roundRect(lx - 5.5, ly - 8, 11, 16, 2); ctx.fill();
-  ctx.strokeStyle = '#2c3350'; ctx.lineWidth = 2.5;
-  ctx.beginPath(); ctx.arc(lx, ly - 13, 5, Math.PI, 0); ctx.stroke();
+  ctx.moveTo(cx - 17, topY);
+  ctx.quadraticCurveTo(cx - 15, topY - 34, cx - 8, topY - 46);
+  ctx.lineTo(cx + 8, topY - 46);
+  ctx.quadraticCurveTo(cx + 15, topY - 34, cx + 17, topY);
+  ctx.quadraticCurveTo(cx, topY + 5, cx - 17, topY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(4, 40, 48, 0.65)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // Cloak trim + belt.
+  ctx.strokeStyle = '#ffd98a';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(cx - 14, topY - 6);
+  ctx.quadraticCurveTo(cx, topY - 1, cx + 14, topY - 6);
+  ctx.stroke();
+  ctx.strokeStyle = '#7a4a21';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(cx - 11, topY - 24);
+  ctx.lineTo(cx + 11, topY - 24);
+  ctx.stroke();
+
+  // Head, hair bun, face.
+  const headY = topY - 56;
+  ctx.beginPath();
+  ctx.arc(cx, headY, 11.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#f2c49b';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(90, 50, 20, 0.5)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  // Hair cap + bun.
+  ctx.beginPath();
+  ctx.arc(cx, headY - 2.5, 11.5, Math.PI * 1.02, Math.PI * 1.98);
+  ctx.quadraticCurveTo(cx, headY - 9, cx - 11.5, headY - 2.5);
+  ctx.closePath();
+  ctx.fillStyle = '#3a2418';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx + 8.5, headY - 11, 5.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(cx + 8.5, headY - 11, 5.6, 0, Math.PI * 2);
+  ctx.strokeStyle = '#e8762a';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // Eyes look toward facing.
+  ctx.fillStyle = '#26221e';
+  const ex = fx * 3;
+  const ey = fy * 1.6;
+  ctx.beginPath();
+  ctx.arc(cx - 4 + ex, headY + 1 + ey, 1.7, 0, Math.PI * 2);
+  ctx.arc(cx + 4 + ex, headY + 1 + ey, 1.7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(150, 80, 50, 0.8)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(cx + ex, headY + 4.5 + ey, 3.4, 0.15 * Math.PI, 0.85 * Math.PI);
+  ctx.stroke();
+  // Cheeks.
+  ctx.fillStyle = 'rgba(240, 130, 110, 0.55)';
+  ctx.beginPath();
+  ctx.arc(cx - 7.5, headY + 4, 2.6, 0, Math.PI * 2);
+  ctx.arc(cx + 7.5, headY + 4, 2.6, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Scarf (warm orange, tails flutter).
+  ctx.fillStyle = '#e8762a';
+  roundRect(ctx, cx - 10, headY + 9, 20, 7, 3.5);
+  ctx.fill();
+  ctx.beginPath();
+  const flutter = Math.sin(time * 5) * 2;
+  ctx.moveTo(cx - 9, headY + 14);
+  ctx.lineTo(cx - 15 - flutter, headY + 27);
+  ctx.lineTo(cx - 6, headY + 25);
+  ctx.closePath();
+  ctx.fill();
+
+  // Arm + lantern held toward facing.
+  const handX = cx + fx * 19 + (fx === 0 ? 14 : 0);
+  const handY = topY - 34 + fy * 7;
+  ctx.strokeStyle = '#0e6e7c';
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx + (fx === 0 ? 8 : fx * 8), topY - 40);
+  ctx.lineTo(handX, handY);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(handX, handY, 4.2, 0, Math.PI * 2);
+  ctx.fillStyle = '#f2c49b';
+  ctx.fill();
+
+  const lx = handX + fx * 5;
+  const ly = handY + 12 + Math.sin(time * 3.2) * 1.4;
+  // Lantern halo.
+  const halo = ctx.createRadialGradient(lx, ly, 2, lx, ly, 40);
+  halo.addColorStop(0, 'rgba(255, 214, 120, 0.8)');
+  halo.addColorStop(1, 'rgba(255, 190, 80, 0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(lx - 40, ly - 40, 80, 80);
+  // Handle + cage + flame glass.
+  ctx.strokeStyle = '#4a3a28';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(handX, handY);
+  ctx.lineTo(lx, ly - 11);
+  ctx.stroke();
+  ctx.fillStyle = '#5a4630';
+  roundRect(ctx, lx - 8, ly - 12, 16, 5, 2);
+  ctx.fill();
+  roundRect(ctx, lx - 8, ly + 9, 16, 5, 2);
+  ctx.fill();
+  const glass = ctx.createRadialGradient(lx, ly, 1, lx, ly, 10);
+  glass.addColorStop(0, '#fff3c4');
+  glass.addColorStop(0.6, '#ffbe55');
+  glass.addColorStop(1, '#e8762a');
+  ctx.fillStyle = state.oil > 0 ? glass : '#3a4157';
+  roundRect(ctx, lx - 6.5, ly - 8, 13, 17, 3);
+  ctx.fill();
+  ctx.strokeStyle = '#4a3a28';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(lx, ly - 8);
+  ctx.lineTo(lx, ly + 9);
+  ctx.stroke();
+}
+
+export function paintDarkness(ctx, state, time) {
+  const k = state.keeper;
+  const cx = VIEW.mazeX + (k.px + 0.5) * VIEW.cellW;
+  const cy = VIEW.mazeY + (k.py + 0.5) * VIEW.cellH;
+  const r = lanternRadius(state.oil, time);
+  // Translucent dusk darkness with a lantern hole: strong enough to
+  // feel the oil draining, never so strong the maze/goal/mechanic hide.
+  const g = ctx.createRadialGradient(cx, cy, r * 0.35, cx, cy, r * 1.9);
+  g.addColorStop(0, 'rgba(8, 10, 34, 0)');
+  g.addColorStop(0.55, 'rgba(8, 10, 34, 0.22)');
+  g.addColorStop(1, 'rgba(8, 10, 34, 0.5)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+
+  // Fireflies drifting over the hedges.
+  for (let i = 0; i < 26; i++) {
+    const fx = VIEW.mazeX + hash2(i, 83) * VIEW.mazeW
+      + Math.sin(time * 0.6 + i * 2.1) * 16;
+    const fy = VIEW.mazeY + hash2(i, 89) * VIEW.mazeH
+      + Math.cos(time * 0.8 + i * 1.3) * 11;
+    const tw = 0.35 + 0.65 * Math.abs(Math.sin(time * 1.7 + i * 2.7));
+    ctx.beginPath();
+    ctx.arc(fx, fy, 2.1, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(255, 240, 160, ${0.75 * tw})`;
+    ctx.fill();
+  }
+}
+
+// Label pills for the usable-looking hotspots. Painted AFTER the
+// hedges so nothing clips them; x is clamped inside the maze width.
+export function paintHotspotLabels(ctx, state) {
+  // Priority order: the way out and the gate claim their spots first,
+  // braziers shuffle around them.
+  const labels = [];
+  labels.push({ cell: state.maze.exit, text: 'WAY OUT', dy: -42 });
+  labels.push({
+    cell: state.maze.gate,
+    text: state.gateOpen ? 'IVY GATE — OPEN' : 'IVY GATE — LOCKED',
+    dy: -44,
+  });
+  if (!state.hasKey) labels.push({ cell: state.maze.key, text: 'BRASS KEY', dy: -34 });
+  labels.push({ cell: state.maze.statue, text: 'GARDENER STATUE', dy: -52 });
+  for (const b of state.maze.braziers) {
+    labels.push({ cell: b, text: 'BRAZIER · REFILL OIL', dy: -46 });
+  }
+
+  ctx.save();
+  ctx.font = '700 13px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  // Place each pill above its hotspot, but never over another pill or
+  // over the keeper: try below, then further above/below, until clear.
+  const placed = [];
+  const keeperRect = {
+    x: VIEW.mazeX + state.keeper.px * VIEW.cellW - 6,
+    y: VIEW.mazeY + state.keeper.py * VIEW.cellH - 18,
+    w: VIEW.cellW + 12,
+    h: VIEW.cellH + 26,
+  };
+  const overlaps = (a, b) =>
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  for (const label of labels) {
+    const c = cellCenter(label.cell.x, label.cell.y);
+    const w = ctx.measureText(label.text).width + 20;
+    const h = 22;
+    const clampX = (x) =>
+      Math.max(VIEW.mazeX + 4, Math.min(x, VIEW.mazeX + VIEW.mazeW - w - 4));
+    const candidates = [label.dy, 46, -72, 70, 94, -96].map((dy) => ({
+      x: clampX(c.x - w / 2),
+      y: Math.max(VIEW.mazeY + 4, Math.min(c.y + dy - h / 2, VIEW.mazeY + VIEW.mazeH - h - 4)),
+      w,
+      h,
+    }));
+    // Sideways escapes for the crowded north-east corner.
+    candidates.push(
+      { x: clampX(c.x - w - 30), y: candidates[0].y, w, h },
+      { x: clampX(c.x - w - 30), y: candidates[1].y, w, h },
+    );
+    const rect = candidates.find(
+      (cand) => !overlaps(cand, keeperRect) && !placed.some((p) => overlaps(cand, p)),
+    ) || candidates[0];
+    placed.push(rect);
+    const { x, y } = rect;
+    ctx.fillStyle = 'rgba(16, 18, 40, 0.88)';
+    roundRect(ctx, x, y, w, h, 11);
+    ctx.fill();
+    ctx.strokeStyle = '#ffd98a';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = '#ffe9b8';
+    ctx.fillText(label.text, x + w / 2, y + h / 2 + 0.5);
+  }
   ctx.restore();
 }
 
-// Dusk darkness with a hole of lantern light, plus brazier/exit glows.
-// Kept translucent so the maze, goal and mechanic stay readable in shots.
-export function paintDarkness(ctx, w, h, px, py, lantern, garden, timeMs, strength = 0.52) {
-  const r = lanternRadius(lantern, timeMs);
-  const dark = ctx.createRadialGradient(px, py, r * 0.35, px, py, r * 1.9);
-  dark.addColorStop(0, 'rgba(8,10,32,0)');
-  dark.addColorStop(0.55, `rgba(8,10,32,${strength * 0.45})`);
-  dark.addColorStop(1, `rgba(8,10,32,${strength})`);
-  ctx.fillStyle = dark;
-  ctx.fillRect(0, 0, w, h);
-  // Fireflies drifting over the water.
-  ctx.fillStyle = 'rgba(255,240,170,0.9)';
-  for (let i = 0; i < 26; i++) {
-    const fx = VIEW.x + ((hash2(i, 31) * VIEW.w + timeMs / 60 * (0.4 + hash2(i, 37))) % VIEW.w);
-    const fy = VIEW.y + hash2(i, 41) * VIEW.h + Math.sin(timeMs / 600 + i) * 8;
-    ctx.globalAlpha = 0.3 + 0.7 * Math.abs(Math.sin(timeMs / 800 + i * 1.7));
-    ctx.beginPath(); ctx.arc(fx, fy, 2, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-}
-
-// Hotspot labels, painted after the hedges so nothing clips them: every
-// usable-looking thing in the garden names itself in the screenshots.
-export function paintHotspotLabels(ctx, garden, state) {
-  const label = (cx, cy, text, color = '#ffe9b0') => {
-    const c = cellCenter(cx, cy);
-    c.x = Math.max(VIEW.x + 78, Math.min(VIEW.x + VIEW.w - 78, c.x));
-    ctx.font = '800 11px system-ui, sans-serif';
-    const w = ctx.measureText(text).width + 12;
-    ctx.fillStyle = 'rgba(10,14,36,0.72)';
-    ctx.beginPath(); ctx.roundRect(c.x - w / 2, c.y + 24, w, 17, 8); ctx.fill();
-    ctx.fillStyle = color;
-    ctx.textAlign = 'center';
-    ctx.fillText(text, c.x, c.y + 36.5);
-  };
-  for (const b of garden.braziers) label(b.x, b.y, '🔥 BRAZIER · REFILL OIL');
-  if (!state.hasKey) label(garden.key.x, garden.key.y, '🗝 BRASS KEY');
-  label(garden.statue.x, garden.statue.y, '🗿 GARDENER STATUE', '#dfe6ff');
-  label(garden.gate.x, garden.gate.y, state.gateOpen ? 'IVY GATE — OPEN ✓' : '🔒 IVY GATE — LOCKED');
-  label(garden.exit.x, garden.exit.y, state.gateOpen ? '🌅 WAY OUT' : '🔒 WAY OUT');
-}
+export { DIR_NAMES };

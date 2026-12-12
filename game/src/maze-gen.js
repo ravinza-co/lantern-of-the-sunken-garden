@@ -1,161 +1,256 @@
-// maze-gen.js — the sunken garden itself: a seeded hedge maze with loops,
-// a locked ivy gate on the way out, a brass key hidden off the true path,
-// braziers that refill lantern oil, and gems worth detouring for.
+// Maze generation for the Sunken Garden.
 //
-// The grid is cells; walls live between cells. A cell is {x, y, walls:[N,E,S,W],
-// seen}. Generation is a recursive-backtracker walk, then a few walls are
-// knocked down so the garden has loops — a maze with only dead ends is a
-// corridor, a maze with loops is a place.
+// A 17x11 hedge maze carved by a recursive backtracker from the keeper's
+// start in the south-west corner, with a handful of extra loops knocked
+// through so the garden is not one single corridor. The way out sits in
+// the north-east corner; the ivy gate is its sole approach cell, so the
+// brass key (hidden in the farthest dead end) is always required. Three
+// braziers and five drowned-star gems are spread by walking distance,
+// and the gardener statue stands at the garden's heart.
 
 export const COLS = 17;
 export const ROWS = 11;
 
-// Deterministic PRNG (mulberry32) so a seed always grows the same garden.
+export const DIRS = {
+  N: { dx: 0, dy: -1, opp: 'S' },
+  E: { dx: 1, dy: 0, opp: 'W' },
+  S: { dx: 0, dy: 1, opp: 'N' },
+  W: { dx: -1, dy: 0, opp: 'E' },
+};
+export const DIR_NAMES = Object.keys(DIRS);
+
+// mulberry32: tiny deterministic PRNG, so a seed always grows the
+// same garden (the screenshots and the tests rely on that).
 export function seededRandom(seed) {
   let a = seed >>> 0;
   return function next() {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-const DIRS = [
-  { dx: 0, dy: -1, wall: 0, opposite: 2 }, // north
-  { dx: 1, dy: 0, wall: 1, opposite: 3 },  // east
-  { dx: 0, dy: 1, wall: 2, opposite: 0 },  // south
-  { dx: -1, dy: 0, wall: 3, opposite: 1 }, // west
-];
-export { DIRS };
-
-export function cellAt(cells, x, y) {
-  if (x < 0 || y < 0 || x >= COLS || y >= ROWS) return null;
-  return cells[y * COLS + x];
+export function cellAt(maze, x, y) {
+  if (x < 0 || y < 0 || x >= maze.cols || y >= maze.rows) return null;
+  return maze.cells[y * maze.cols + x];
 }
 
-export function generateGardenMaze(seed) {
-  const rand = seededRandom(seed);
+function freshCells(cols, rows) {
   const cells = [];
-  for (let y = 0; y < ROWS; y++) {
-    for (let x = 0; x < COLS; x++) {
-      cells.push({ x, y, walls: [true, true, true, true], seen: false, visited: false });
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      cells.push({ x, y, walls: { N: true, E: true, S: true, W: true } });
     }
   }
-  // Recursive backtracker from the south-west corner where the keeper enters.
-  const stack = [cellAt(cells, 0, ROWS - 1)];
-  stack[0].visited = true;
-  while (stack.length) {
-    const cur = stack[stack.length - 1];
-    const options = DIRS
-      .map((d) => ({ d, next: cellAt(cells, cur.x + d.dx, cur.y + d.dy) }))
-      .filter(({ next }) => next && !next.visited);
-    if (!options.length) { stack.pop(); continue; }
-    const { d, next } = options[Math.floor(rand() * options.length)];
-    cur.walls[d.wall] = false;
-    next.walls[d.opposite] = false;
-    next.visited = true;
-    stack.push(next);
-  }
-  carveLoops(cells, rand, 14);
-  const placed = placeGateAndKey(cells, rand);
-  return { cells, seed, ...placed };
+  return cells;
 }
 
-// Knock down a handful of interior walls so routes loop back on themselves.
-export function carveLoops(cells, rand, count) {
-  let carved = 0;
-  let guard = 0;
-  while (carved < count && guard++ < 400) {
-    const x = Math.floor(rand() * COLS);
-    const y = Math.floor(rand() * ROWS);
-    const d = DIRS[Math.floor(rand() * 4)];
-    const a = cellAt(cells, x, y);
-    const b = cellAt(cells, x + d.dx, y + d.dy);
-    if (!b || !a.walls[d.wall]) continue;
-    a.walls[d.wall] = false;
-    b.walls[d.opposite] = false;
-    carved++;
-  }
-  return carved;
+function knockWall(maze, cell, dirName) {
+  const d = DIRS[dirName];
+  const other = cellAt(maze, cell.x + d.dx, cell.y + d.dy);
+  if (!other) return false;
+  cell.walls[dirName] = false;
+  other.walls[d.opp] = false;
+  return true;
 }
 
-// Breadth-first distances from a cell, honouring walls. Used to put the
-// exit far away, the key off the direct line, and braziers along the way.
-export function distancesFrom(cells, sx, sy) {
-  const dist = new Array(COLS * ROWS).fill(-1);
-  const queue = [[sx, sy]];
-  dist[sy * COLS + sx] = 0;
-  while (queue.length) {
-    const [x, y] = queue.shift();
-    const cell = cellAt(cells, x, y);
-    for (const d of DIRS) {
-      if (cell.walls[d.wall]) continue;
-      const nx = x + d.dx, ny = y + d.dy;
-      if (!cellAt(cells, nx, ny) || dist[ny * COLS + nx] >= 0) continue;
-      dist[ny * COLS + nx] = dist[y * COLS + x] + 1;
-      queue.push([nx, ny]);
+function raiseWall(maze, cell, dirName) {
+  const d = DIRS[dirName];
+  const other = cellAt(maze, cell.x + d.dx, cell.y + d.dy);
+  cell.walls[dirName] = true;
+  if (other) other.walls[d.opp] = true;
+}
+
+// Breadth-first walking distances from a cell, honouring walls.
+// `blocked` is an optional Set of "x,y" keys treated as impassable.
+export function distancesFrom(maze, from, blocked = null) {
+  const dist = new Map();
+  const key = (x, y) => `${x},${y}`;
+  if (blocked && blocked.has(key(from.x, from.y))) return dist;
+  dist.set(key(from.x, from.y), 0);
+  const queue = [{ x: from.x, y: from.y }];
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head];
+    const cell = cellAt(maze, cur.x, cur.y);
+    const d0 = dist.get(key(cur.x, cur.y));
+    for (const name of DIR_NAMES) {
+      if (cell.walls[name]) continue;
+      const d = DIRS[name];
+      const nx = cur.x + d.dx;
+      const ny = cur.y + d.dy;
+      if (!cellAt(maze, nx, ny)) continue;
+      if (blocked && blocked.has(key(nx, ny))) continue;
+      if (dist.has(key(nx, ny))) continue;
+      dist.set(key(nx, ny), d0 + 1);
+      queue.push({ x: nx, y: ny });
     }
   }
   return dist;
 }
 
-// The way out sits in the far north-east; the ivy gate guards its only
-// approach cell. The brass key hides in a dead end. Braziers and gems
-// scatter where a walker will actually pass them.
-export function placeGateAndKey(cells, rand) {
-  const start = { x: 0, y: ROWS - 1 };
-  const exit = { x: COLS - 1, y: 0 };
-  const dist = distancesFrom(cells, start.x, start.y);
-
-  // Gate cell: a neighbour of the exit that the path must cross. Seal every
-  // other entrance to the exit so the gate is the only way in.
-  const exitCell = cellAt(cells, exit.x, exit.y);
-  const approaches = DIRS
-    .map((d) => ({ d, cell: cellAt(cells, exit.x + d.dx, exit.y + d.dy) }))
-    .filter(({ d, cell }) => cell && !exitCell.walls[d.wall]);
-  const gateApproach = approaches[0];
-  for (const { d, cell } of approaches.slice(1)) {
-    exitCell.walls[d.wall] = true;
-    cell.walls[d.opposite] = true;
+// Pick `count` cells spread far apart (greedy max-min over walking
+// distance), skipping anything in `taken`. Deterministic: ties break
+// toward the cell farthest from the start, then scan order.
+function spreadCells(maze, count, taken, distFromStart) {
+  const picked = [];
+  const blocked = new Set(taken);
+  for (let n = 0; n < count; n++) {
+    let best = null;
+    let bestScore = -1;
+    for (const cell of maze.cells) {
+      const k = `${cell.x},${cell.y}`;
+      if (blocked.has(k)) continue;
+      const dStart = distFromStart.get(k);
+      if (dStart === undefined) continue;
+      let nearest = dStart;
+      for (const p of picked) {
+        const dp = distancesFrom(maze, p).get(k);
+        if (dp !== undefined && dp < nearest) nearest = dp;
+      }
+      const score = nearest * 1000 + dStart;
+      if (score > bestScore) {
+        bestScore = score;
+        best = cell;
+      }
+    }
+    if (!best) break;
+    picked.push({ x: best.x, y: best.y });
+    blocked.add(`${best.x},${best.y}`);
   }
-  const gate = { x: gateApproach.cell.x, y: gateApproach.cell.y };
+  return picked;
+}
 
-  // Key: the reachable dead end farthest from the start that is not the gate.
-  let key = null;
-  let keyDist = -1;
-  for (const cell of cells) {
-    const open = cell.walls.filter((w) => !w).length;
-    const d = dist[cell.y * COLS + cell.x];
-    if (open === 1 && d > keyDist && !(cell.x === gate.x && cell.y === gate.y)
-        && !(cell.x === start.x && cell.y === start.y)) {
-      key = { x: cell.x, y: cell.y };
-      keyDist = d;
+export function placeGateAndKey(maze) {
+  const exit = { x: COLS - 1, y: 0 };
+  const exitCell = cellAt(maze, exit.x, exit.y);
+
+  // The gate is the exit's sole approach: choose the neighbour that is
+  // reachable from the start without stepping through the exit (the
+  // farther one, for a longer final approach), open its wall into the
+  // exit, and seal every other entrance.
+  const noExit = new Set([`${exit.x},${exit.y}`]);
+  const distNoExit = distancesFrom(maze, maze.start, noExit);
+  const neighbours = DIR_NAMES
+    .map((name) => {
+      const d = DIRS[name];
+      const cell = cellAt(maze, exit.x + d.dx, exit.y + d.dy);
+      return cell ? { name, cell } : null;
+    })
+    .filter(Boolean);
+  let gatePick = null;
+  for (const nb of neighbours) {
+    const d = distNoExit.get(`${nb.cell.x},${nb.cell.y}`);
+    if (d === undefined) continue;
+    if (!gatePick || d > gatePick.dist) gatePick = { ...nb, dist: d };
+  }
+  // A connected maze always leaves at least one reachable neighbour.
+  const gate = { x: gatePick.cell.x, y: gatePick.cell.y };
+  for (const nb of neighbours) {
+    if (nb.cell.x === gate.x && nb.cell.y === gate.y) {
+      knockWall(maze, exitCell, nb.name);
+    } else {
+      raiseWall(maze, exitCell, nb.name);
     }
   }
 
-  // Braziers: three cells spread along the distance gradient.
-  const byDist = cells
-    .filter((c) => dist[c.y * COLS + c.x] > 4)
-    .sort((a, b) => dist[a.y * COLS + a.x] - dist[b.y * COLS + b.x]);
-  const braziers = [0.3, 0.55, 0.8].map((f) => {
-    const c = byDist[Math.floor(f * (byDist.length - 1))];
-    return { x: c.x, y: c.y, lit: true };
-  });
+  // Everything the keeper must reach before the gate: BFS that treats
+  // the gate and the exit as impassable.
+  const sealed = new Set([`${gate.x},${gate.y}`, `${exit.x},${exit.y}`]);
+  const dist = distancesFrom(maze, maze.start, sealed);
 
-  // Gems: five dead ends or far corners, never on start/key/gate/exit.
-  const taken = new Set([start, exit, gate, key].map((p) => `${p.x},${p.y}`));
-  const gems = [];
-  const shuffled = [...cells].sort(() => rand() - 0.5);
-  for (const cell of shuffled) {
-    if (gems.length >= 5) break;
-    const id = `${cell.x},${cell.y}`;
-    if (taken.has(id) || dist[cell.y * COLS + cell.x] < 6) continue;
-    gems.push({ x: cell.x, y: cell.y, taken: false });
-    taken.add(id);
+  const statue = { x: 8, y: 5 };
+  const taken = new Set([
+    `${maze.start.x},${maze.start.y}`,
+    `${gate.x},${gate.y}`,
+    `${exit.x},${exit.y}`,
+    `${statue.x},${statue.y}`,
+  ]);
+
+  // The brass key hides in the farthest dead end the keeper can reach
+  // without the gate; fall back to the farthest reachable cell.
+  let key = null;
+  let keyDist = -1;
+  for (const cell of maze.cells) {
+    const k = `${cell.x},${cell.y}`;
+    if (taken.has(k)) continue;
+    const d = dist.get(k);
+    if (d === undefined) continue;
+    const open = DIR_NAMES.filter((name) => !cell.walls[name]).length;
+    const score = d + (open === 1 ? 10000 : 0);
+    if (score > keyDist) {
+      keyDist = score;
+      key = { x: cell.x, y: cell.y };
+    }
+  }
+  taken.add(`${key.x},${key.y}`);
+
+  const braziers = spreadCells(maze, 3, taken, dist);
+  for (const b of braziers) taken.add(`${b.x},${b.y}`);
+  const gems = spreadCells(maze, 5, taken, dist);
+
+  maze.exit = exit;
+  maze.gate = gate;
+  maze.key = key;
+  maze.statue = statue;
+  maze.braziers = braziers;
+  maze.gems = gems;
+  return maze;
+}
+
+export function generateGardenMaze(seed) {
+  const rand = seededRandom(seed);
+  const maze = {
+    cols: COLS,
+    rows: ROWS,
+    cells: freshCells(COLS, ROWS),
+    start: { x: 0, y: ROWS - 1 },
+    exit: null,
+    gate: null,
+    key: null,
+    statue: null,
+    braziers: [],
+    gems: [],
+  };
+
+  // Recursive backtracker (iterative) from the start corner.
+  const visited = new Set([`${maze.start.x},${maze.start.y}`]);
+  const stack = [cellAt(maze, maze.start.x, maze.start.y)];
+  while (stack.length > 0) {
+    const cur = stack[stack.length - 1];
+    const options = [];
+    for (const name of DIR_NAMES) {
+      const d = DIRS[name];
+      const next = cellAt(maze, cur.x + d.dx, cur.y + d.dy);
+      if (next && !visited.has(`${next.x},${next.y}`)) options.push({ name, next });
+    }
+    if (options.length === 0) {
+      stack.pop();
+      continue;
+    }
+    const pick = options[Math.floor(rand() * options.length)];
+    knockWall(maze, cur, pick.name);
+    visited.add(`${pick.next.x},${pick.next.y}`);
+    stack.push(pick.next);
   }
 
-  // The gardener statue watches the middle of the garden.
-  const statue = { x: Math.floor(COLS / 2), y: Math.floor(ROWS / 2) };
-  return { start, exit, gate, key, braziers, gems, statue, solutionSteps: dist[exit.y * COLS + exit.x] };
+  // Carve ~14 loops so there are real route choices (and detours worth
+  // a drowned star). Only interior walls, never the garden boundary.
+  let carved = 0;
+  let guard = 0;
+  while (carved < 14 && guard < 400) {
+    guard++;
+    const x = Math.floor(rand() * COLS);
+    const y = Math.floor(rand() * ROWS);
+    const name = DIR_NAMES[Math.floor(rand() * DIR_NAMES.length)];
+    const cell = cellAt(maze, x, y);
+    const d = DIRS[name];
+    if (!cellAt(maze, x + d.dx, y + d.dy)) continue;
+    if (!cell.walls[name]) continue;
+    knockWall(maze, cell, name);
+    carved++;
+  }
+
+  return placeGateAndKey(maze);
 }
