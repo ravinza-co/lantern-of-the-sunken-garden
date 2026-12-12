@@ -2,9 +2,10 @@
 // http://localhost:8093/ . Node stdlib only.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { extname, join, normalize } from 'node:path';
+import { dirname, extname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = join(process.cwd(), 'game');
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), 'game');
 const PORT = 8093;
 
 const MIME = {
